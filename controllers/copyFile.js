@@ -5,11 +5,10 @@ let admin_common = require("./admin_common");
 
 exports.download_files = function (req, res) {
   const fs = require("fs");
+  const subject_id = parseInt(req.query.subject_id, 10);
+  if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
 
-  //   const urls = ["url 1", "url 2"];
-  let query = "select * from video where subject_id = " + req.query.subject_id;
-
-  admin_common.selectAll(query, function (callback) {
+  admin_common.selectAll("select * from video where subject_id = ?", [subject_id], function (callback) {
     if (callback.code == 200) {
       //   console.log(callback.result);
       var urls = callback.result.map((item) => [item.video_path]);

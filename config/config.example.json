@@ -1,0 +1,19 @@
+{
+  "development": {
+    "import_db": {
+      "port": 3306,
+      "username": "",
+      "password": "",
+      "database": "",
+      "host": ""
+    },
+    "export_db": {
+      "port": 3306,
+      "username": "",
+      "password": "",
+      "database": "",
+      "host": ""
+    },
+    "base_path": "/"
+  }
+}

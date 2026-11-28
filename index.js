@@ -11,11 +11,10 @@ var cookieParser = require("cookie-parser");
 var logger = require("morgan");
 const upload = require("express-fileupload");
 const fs = require("fs");
-
-// Firebase App (the core Firebase SDK) is always required and
-// must be listed before other Firebase SDKs
-var firebase = require("firebase/app");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const cors = require("cors");
+const { authMiddleware } = require("./controllers/auth");
 
 // Add the Firebase products that you want to use
 require("firebase/auth");
@@ -25,7 +24,31 @@ var indexRouter = require("./routes/index");
 var syncDataRouter = require("./routes/sync_data");
 
 var app = express();
-app.use(cors());
+app.disable("x-powered-by");
+if (config.trust_proxy) app.set("trust proxy", 1);
+
+const allowedOrigins = Array.isArray(config.cors_origins) ? config.cors_origins : [];
+app.use(
+  cors({
+    origin: function (origin, callback) {
+      if (!origin || allowedOrigins.length === 0) return callback(null, false);
+      if (allowedOrigins.includes(origin)) return callback(null, true);
+      return callback(new Error("CORS origin not allowed"));
+    },
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
+    credentials: false
+  })
+);
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_MAX || 300),
+    standardHeaders: true,
+    legacyHeaders: false
+  })
+);
 
 process.env.TZ = "Asia/Kolkata";
 
@@ -37,47 +60,29 @@ app.set("views", path.join(process.cwd(), config.base_path + "views"));
 // app.set('views', __dirname + '/views');
 app.set("view engine", "pug");
 
-app.use(logger("dev"));
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+app.use(logger(process.env.NODE_ENV === "production" ? "combined" : "dev"));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use(cookieParser());
 app.use(express.static(path.join(process.cwd(), config.base_path + "public")));
+app.use(authMiddleware);
 
 app.use("/", indexRouter);
 app.use("/", syncDataRouter);
 app.use(
   upload({
-    limits: { filesize: 50 * 1024 * 1024 }
+    limits: { fileSize: 50 * 1024 * 1024 },
+    abortOnLimit: true,
+    safeFileNames: true,
+    preserveExtension: true,
+    createParentPath: false
   })
 );
-app.get("/upload", function (req, res) {
-  res.sendFile(__dirname + "/index.html");
+app.get("/upload", function (_req, res) {
+  res.status(404).json({ status: "error", code: "404", error: "Not found" });
 });
-app.post("/upload", (req, res) => {
-  if (req.files) {
-    console.log(req.files);
-    var file = req.files.file;
-    var filename = file.name;
-    console.log(filename);
-
-    file.mv("G:/uploads/" + filename, function (err) {
-      if (err) {
-        res.send(err);
-      } else {
-        res.send({ message: "file uploaded" });
-      }
-    });
-  }
-});
-
-app.all("/*", function (req, res, next) {
-  res.header("Access-Control-Allow-Origin", "http://localhost:63342");
-  res.header("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE");
-  res.header(
-    "Access-Control-Allow-Headers",
-    "X-Requested-With,     Content-Type"
-  );
-  next();
+app.post("/upload", (_req, res) => {
+  res.status(404).json({ status: "error", code: "404", error: "Not found" });
 });
 
 // indexRouter.initialize(app);
@@ -88,13 +93,22 @@ app.use(function (req, res, next) {
 });
 
 // error handler
-app.use(function (err, req, res, next) {
-  // set locals, only providing error in development
-  res.locals.message = err.message;
-  res.locals.error = req.app.get("env") === "development" ? err : {};
-
-  // render the error page
-  res.status(err.status || 500);
+app.use(function (err, req, res, _next) {
+  const isDev = req.app.get("env") === "development";
+  const status = err.status || 500;
+  if (status >= 500) {
+    console.error("Unhandled error:", err.message);
+  }
+  res.status(status);
+  if (req.path.startsWith("/api") || req.headers.accept?.includes("application/json")) {
+    return res.json({
+      status: "error",
+      code: String(status),
+      error: isDev ? err.message : "Internal server error"
+    });
+  }
+  res.locals.message = isDev ? err.message : "Internal server error";
+  res.locals.error = isDev ? err : {};
   res.render("error");
 });
 
@@ -114,23 +128,22 @@ app.set("port", port);
 // var http = require("http");
 // var server = http.createServer(app);
 
-const options = {
-  key: fs.readFileSync(
-    "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/privkey.pem"
-  ),
-  cert: fs.readFileSync(
-    "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/fullchain.pem"
-  )
-};
+const tlsKey = process.env.TLS_KEY_PATH || "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/privkey.pem";
+const tlsCert = process.env.TLS_CERT_PATH || "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/fullchain.pem";
+let server;
+if (process.env.TLS_ENABLED === "true" && fs.existsSync(tlsKey) && fs.existsSync(tlsCert)) {
+  server = require("https").createServer({ key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) }, app);
+} else {
+  server = require("http").createServer(app);
+}
 
-var server = require("https").createServer(options, app);
-
-console.log("add data from server to the box starting...........");
-
-const b = require("./controllers/add_data_to_box");
-b.add_course_to_box_from_server(function (callback) {
-  console.log(callback);
-});
+if (process.env.AUTO_SYNC_ON_STARTUP === "true") {
+  console.log("Startup auto-sync enabled");
+  const b = require("./controllers/add_data_to_box");
+  b.add_course_to_box_from_server(function (callback) {
+    console.log(callback);
+  });
+}
 
 // const cron = require("node-cron");
 // cron.schedule("*/15 * * * *", function () {

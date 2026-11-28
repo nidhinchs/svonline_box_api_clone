@@ -31,7 +31,7 @@ const { v4: uuidv4 } = require("uuid");
 
 exports.download_old_course = function (req, res) {
   box_common.selectAll(
-    "select * from course_update_log where status=0",
+    "select * from course_update_log where status = ?", [0],
     function (call2) {
       if (call2.code == 200) {
         temp.disable_access_point1(req, res);
@@ -50,7 +50,7 @@ exports.download_course_with_course_id = function (req, res) {
   let id = req.query.course_id;
 
   box_common.selectAll(
-    "select * from course_update_log where status=0",
+    "select * from course_update_log where status = ?", [0],
     function (call2) {
       if (call2.code == 200) {
         res.json({
@@ -93,7 +93,7 @@ exports.add_course_to_box_from_server = function (callback) {
   update_id = 0;
 
   box_common.select_first(
-    "select * from course_update_log where status = 0 order by created_date desc",
+    "select * from course_update_log where status = ? order by created_date desc", [0],
     function (call1) {
       if (call1.code == 200) {
         const courseId = call1.result.course_id;
@@ -155,7 +155,7 @@ exports.add_course_to_box_from_server = function (callback) {
 //   update_id = 0;
 
 //   box_common.select_first(
-//     "select * from course_update_log where status = 0 order by created_date desc",
+//     "select * from course_update_log where status = ? order by created_date desc", [0],
 //     function (call1) {
 //       if (call1.code == 200) {
 //         const courseId = call1.result.course_id;

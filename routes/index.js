@@ -12,6 +12,8 @@ const temp = require("../controllers/temperature");
 const uploadFile = require("../controllers/upload");
 const add_data_to_box = require("../controllers/add_data_to_box1");
 const commands = require("../controllers/commands");
+const { requireAdminKey, loginRateLimit } = require("../controllers/security");
+const { requireRole } = require("../controllers/auth");
 
 /* GET home page. */
 router.get("/", function (req, res, next) {
@@ -30,126 +32,90 @@ router.get("/_health", (req, res) => {
 // });
 
 //admin data
-router.get("/api/update_database", db.updateDatabase);
-router.get("/api/download_files", copyFile.download_files);
+router.get("/api/update_database", requireAdminKey, db.updateDatabase);
+router.get("/api/download_files", requireAdminKey, copyFile.download_files);
 
-router.get("/update_subject_data", db.update_subject_data);
-router.get("/update_video_data", db.update_video_data);
+router.get("/update_subject_data", requireAdminKey, db.update_subject_data);
+router.get("/update_video_data", requireAdminKey, db.update_video_data);
 router.get("/api/ping", db.ping);
-router.get("/api/get_box_updates", db.get_box_updates);
-router.get("/api/update_course", db.update_course);
+router.get("/api/get_box_updates", requireAdminKey, requireRole("admin"), db.get_box_updates);
+router.get("/api/update_course", requireAdminKey, requireRole("admin"), db.update_course);
 
-router.get("/api/update_database_data", item.update_database_data);
-router.get("/api/copy_file", copyFile.copy_file);
-router.post("/api/upload_video", video.upload_video);
+router.get("/api/update_database_data", requireAdminKey, requireRole("admin"), item.update_database_data);
+router.get("/api/copy_file", requireAdminKey, requireRole("admin"), copyFile.copy_file);
+router.post("/api/upload_video", requireAdminKey, requireRole("admin"), video.upload_video);
 // router.get("/api/get_temperature", temp.get_temperatuverifyre);
-router.get("/api/reboot", temp.reboot);
+router.get("/api/reboot", requireAdminKey, requireRole("admin"), temp.reboot);
 // router.post('/upload',video.upload_file);
 
 //student data
-router.get("/api/get_quiz", quiz.get_quiz);
-router.get("/api/get_course", quiz.get_course);
-router.get("/api/get_subject", quiz.get_subject);
-router.get("/api/get_video", quiz.get_video);
-router.get("/api/get_note", quiz.get_note);
-router.post("/api/add_result", quiz.add_result);
-router.post("/api/add_progress", quiz.add_progress);
-router.get("/api/get_result", quiz.get_result);
-router.get("/api/get_result_detail", quiz.get_result_detail);
+router.get("/api/get_quiz", requireRole("student", "admin", "franchise"), quiz.get_quiz);
+router.get("/api/get_course", requireRole("student", "admin", "franchise"), quiz.get_course);
+router.get("/api/get_subject", requireRole("student", "admin", "franchise"), quiz.get_subject);
+router.get("/api/get_video", requireRole("student", "admin", "franchise"), quiz.get_video);
+router.get("/api/get_note", requireRole("student", "admin", "franchise"), quiz.get_note);
+router.post("/api/add_result", requireRole("student", "admin"), quiz.add_result);
+router.post("/api/add_progress", requireRole("student", "admin"), quiz.add_progress);
+router.get("/api/get_result", requireRole("student", "admin"), quiz.get_result);
+router.get("/api/get_result_detail", requireRole("student", "admin"), quiz.get_result_detail);
 
 //student table
 
-router.get("/api/login", student.login);
-router.get(
-  "/api/check_device_for_reset_pwd",
-  student.check_device_for_reset_pwd
-);
-router.get(
-  "/api/f_check_device_for_reset_pwd",
-  student.f_check_device_for_reset_pwd
-);
-router.get("/api/change_pwd", student.change_pwd);
-router.get("/api/f_change_pwd", student.f_change_pwd);
+router.get("/api/login", loginRateLimit, student.login);
+router.post("/api/login", loginRateLimit, student.login);
+router.get("/api/check_device_for_reset_pwd", loginRateLimit, student.check_device_for_reset_pwd);
+router.get("/api/f_check_device_for_reset_pwd", loginRateLimit, student.f_check_device_for_reset_pwd);
+router.get("/api/change_pwd", loginRateLimit, student.change_pwd);
+router.post("/api/change_pwd", loginRateLimit, student.change_pwd);
+router.get("/api/f_change_pwd", loginRateLimit, student.f_change_pwd);
+router.post("/api/f_change_pwd", loginRateLimit, student.f_change_pwd);
+router.post("/api/request_password_reset", loginRateLimit, student.request_password_reset);
+router.post("/api/request_f_password_reset", loginRateLimit, student.request_f_password_reset);
 
-router.get("/api/signout", student.signout);
-router.post("/api/f_login", student.f_login);
-router.get("/api/get_profile", student.get_profile);
+router.get("/api/signout", requireRole("student", "admin", "franchise"), student.signout);
+router.post("/api/f_login", loginRateLimit, student.f_login);
+router.get("/api/get_profile", requireRole("student", "admin"), student.get_profile);
 router.get("/api/check_student_status", student.check_student_status);
 
-router.post("/api/add_student", student.add_student);
-router.post("/api/add_student_attendance", student.add_student_attendance);
-router.get("/api/get_attendance_report", student.get_attendance_report);
-router.get(
-  "/api/get_attendance_report_by_student",
-  student.get_attendance_report_by_student
-);
-router.post("/api/call_reset_device", student.call_reset_device);
-router.get("/api/get_student", student.get_student);
+router.post("/api/add_student", requireRole("admin", "franchise"), student.add_student);
+router.post("/api/add_student_attendance", requireRole("admin", "franchise"), student.add_student_attendance);
+router.get("/api/get_attendance_report", requireRole("admin", "franchise"), student.get_attendance_report);
+router.get("/api/get_attendance_report_by_student", requireRole("student", "admin", "franchise"), student.get_attendance_report_by_student);
+router.post("/api/call_reset_device", requireRole("admin", "franchise"), student.call_reset_device);
+router.get("/api/get_student", requireRole("admin", "franchise"), student.get_student);
 
 // admin app apis
 
-router.get("/api/get_all_quiz", quiz.get_all_quiz);
-router.get("/api/get_course", quiz.get_course);
-router.post("/api/add_course", quiz.add_course);
-router.post("/api/edit_course", quiz.edit_course);
-router.post("/api/delete_course", quiz.delete_course);
-router.get("/api/get_all_subject", quiz.get_all_subject);
-router.post(
-  "/api/add_subject",
-  uploadFile.uploadFile.single("file"),
-  quiz.add_subject
-);
+router.get("/api/get_all_quiz", requireRole("admin", "franchise"), quiz.get_all_quiz);
+router.get("/api/get_course", requireRole("student", "admin", "franchise"), quiz.get_course);
+router.post("/api/add_course", requireRole("admin"), quiz.add_course);
+router.post("/api/edit_course", requireRole("admin"), quiz.edit_course);
+router.post("/api/delete_course", requireRole("admin"), quiz.delete_course);
+router.get("/api/get_all_subject", requireRole("admin", "franchise"), quiz.get_all_subject);
+router.post("/api/add_subject", requireRole("admin"), uploadFile.uploadFile.single("file"), quiz.add_subject);
+router.post("/api/edit_subject", requireRole("admin"), quiz.edit_subject);
+router.post("/api/edit_subject_with_file", requireRole("admin"), uploadFile.uploadFile.single("file"), quiz.edit_subject);
+router.post("/api/delete_subject", requireRole("admin"), quiz.delete_subject);
+router.get("/api/get_note", requireRole("student", "admin", "franchise"), quiz.get_note);
+router.post("/api/add_note", requireRole("admin"), uploadFile.uploadFile.single("file"), quiz.add_note);
+router.post("/api/add_video", requireRole("admin"), uploadFile.uploadVideo.single("file"), quiz.add_video);
+router.post("/api/edit_note", requireRole("admin"), quiz.edit_note);
+router.post("/api/edit_note_with_file", requireRole("admin"), uploadFile.uploadFile.single("file"), quiz.edit_note);
+router.post("/api/delete_note", requireRole("admin"), quiz.delete_note);
+router.get("/api/get_all_video", requireRole("admin", "franchise"), quiz.get_all_video);
+router.post("/api/edit_video", requireRole("admin"), quiz.edit_video);
+router.post("/api/edit_video_with_file", requireRole("admin"), uploadFile.uploadVideo.single("file"), quiz.edit_video);
+router.post("/api/delete_video", requireRole("admin"), quiz.delete_video);
+router.post("/api/delete_quiz", requireRole("admin"), quiz.delete_quiz);
+router.post("/api/edit_quiz", requireRole("admin"), quiz.edit_quiz);
+router.post("/api/add_quiz", requireRole("admin"), quiz.add_quiz);
+router.post("/api/add_multiple_quiz", requireRole("admin"), quiz.add_multiple_quiz);
+router.post("/api/admin_login", loginRateLimit, quiz.admin_login);
+router.post("/api/add_box_details", requireRole("admin"), quiz.add_box_details);
 
-router.post("/api/edit_subject", quiz.edit_subject);
-router.post(
-  "/api/edit_subject_with_file",
-  uploadFile.uploadFile.single("file"),
-  quiz.edit_subject
-);
-router.post("/api/delete_subject", quiz.delete_subject);
-router.get("/api/get_note", quiz.get_note);
-router.post(
-  "/api/add_note",
-  uploadFile.uploadFile.single("file"),
-  quiz.add_note
-);
-router.post(
-  "/api/add_video",
-  uploadFile.uploadVideo.single("file"),
-  quiz.add_video
-);
-
-router.post("/api/edit_note", quiz.edit_note);
-router.post(
-  "/api/edit_note_with_file",
-  uploadFile.uploadFile.single("file"),
-  quiz.edit_note
-);
-
-router.post("/api/delete_note", quiz.delete_note);
-
-router.get("/api/get_all_video", quiz.get_all_video);
-
-router.post("/api/edit_video", quiz.edit_video);
-
-router.post(
-  "/api/edit_video_with_file",
-  uploadFile.uploadVideo.single("file"),
-  quiz.edit_video
-);
-router.post("/api/delete_video", quiz.delete_video);
-
-router.post("/api/delete_quiz", quiz.delete_quiz);
-router.post("/api/edit_quiz", quiz.edit_quiz);
-router.post("/api/add_quiz", quiz.add_quiz);
-router.post("/api/add_multiple_quiz", quiz.add_multiple_quiz);
-router.post("/api/admin_login", quiz.admin_login);
-
-router.post("/api/add_box_details", quiz.add_box_details);
-
-router.post("/api/add_wifi_cred", commands.add_wifi_cred);
-router.post("/api/shut_down", commands.shut_down);
-router.post("/api/reboot", commands.reboot);
+router.post("/api/add_wifi_cred", requireAdminKey, commands.add_wifi_cred);
+router.post("/api/shut_down", requireAdminKey, commands.shut_down);
+router.post("/api/reboot", requireAdminKey, commands.reboot);
 
 //* attendance report
 

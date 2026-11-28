@@ -15,7 +15,7 @@ exports.update_database_data = function (req, res) {
 
         if (callback.code == SUCCESS) {
             last_log_id = callback.result.log_id;
-            admin_common.selectAll("select * from db_log where log_id > " + last_log_id, function (call1) {
+            admin_common.selectAll("select * from db_log where log_id > ?", [parseInt(last_log_id,10)||0], function (call1) {
                 if (call1.code == SUCCESS) {
                     exec_query(call1.result, function (call2) {
                         res.json(call2);
@@ -60,12 +60,19 @@ async function insert_log(query, callback) {
     });
 }
 
-async function insertUpdateInLocal(query, callback) {
-    if (query.trigger_type == INSERT || query.trigger_type == UPDATE) {
-        let selectData = " select * from " + query.table_name + " where " + query.primary_key + " = " +
-            query.primary_key_value;
+const ALLOWED_SYNC_TABLES = new Set(["course","subject","video","note","quiz","student","franchise","student_progress","quiz_result","quiz_result_detail"]);
+function isSafeId(v) { return /^[a-zA-Z0-9_]+$/.test(String(v||"")); }
 
-        await admin_common.select_first(selectData, function (call3) {
+async function insertUpdateInLocal(query, callback) {
+    if (!ALLOWED_SYNC_TABLES.has(query.table_name) || !isSafeId(query.primary_key)) {
+        return callback({ status: "fail", code: ERROR, error: "Invalid sync metadata" });
+    }
+    const pkVal = parseInt(query.primary_key_value, 10);
+    if (Number.isNaN(pkVal)) return callback({ status: "fail", code: ERROR, error: "Invalid key" });
+    if (query.trigger_type == INSERT || query.trigger_type == UPDATE) {
+        let selectData = "select * from ?? where ?? = ?";
+
+        await admin_common.select_first(selectData, [query.table_name, query.primary_key, pkVal], function (call3) {
             console.log(call3.result);
             if (call3.code == SUCCESS) {
                 if (query.trigger_type == INSERT) {

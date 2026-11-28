@@ -4,29 +4,22 @@ const { exec } = require("child_process");
 
 const temp = require("../controllers/temperature");
 
+function isValidSsid(ssid) { return typeof ssid === "string" && ssid.length >= 1 && ssid.length <= 32 && !/[\r\n"]/g.test(ssid); }
+function isValidWifiPassword(pw) { return typeof pw === "string" && pw.length >= 8 && pw.length <= 63 && !/[\r\n"]/g.test(pw); }
+
 exports.add_wifi_cred = function (req, res) {
-  const wifiCredentials = req.body;
-
-  console.log(wifiCredentials);
-
+  const wifiCredentials = req.body || {};
   const wifiSSID = wifiCredentials.ssid;
   const wifiPassword = wifiCredentials.password;
+  if (!isValidSsid(wifiSSID) || !isValidWifiPassword(wifiPassword)) {
+    return res.status(400).json({ code: "400", status: "error", error: "Invalid WiFi credentials" });
+  }
 
-  exec(`sudo chmod 644 ${wpaConfigPath}`, (error, stdout, stderr) => {
+  exec(`sudo chmod 644 ${wpaConfigPath}`, (error) => {
     if (error) {
-      res.json({
-        code: "400",
-        status: "error",
-        error: "Error writing wpa_supplicant configuration"
-      });
-      console.error("Error giving write permissions to the file:", error);
+      console.error("Error giving write permissions to the file");
+      return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
     } else {
-      console.log("Write permissions granted to the file.");
-
-      // Check if the wpa_supplicant configuration file exists
-      if (fs.existsSync(wpaConfigPath)) {
-        console.log("wpa_supplicant configuration file exists. Rewriting...");
-      }
 
       // Update the wpa_supplicant configuration
       const wpaSupplicantConfig = `
@@ -43,16 +36,9 @@ network={
       // Write or rewrite the configuration to the file
       fs.writeFile(wpaConfigPath, wpaSupplicantConfig, (err) => {
         if (err) {
-          console.error("Error writing wpa_supplicant configuration:", err);
-          res.json({
-            code: "400",
-            status: "error",
-            error: "Error writing wpa_supplicant configuration"
-          });
+          console.error("Error writing wpa_supplicant configuration");
+          return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
         } else {
-          // Restart the Wi-Fi interface
-
-          const { exec } = require("child_process");
           temp.disable_access_point1(req, res);
           //   exec("sudo ifdown wlan0 && sudo ifup wlan0", (error, stdout, stderr) => {
           //     if (error) {
@@ -67,19 +53,17 @@ network={
   });
 };
 
-exports.shut_down = function (req, res) {
-  exec(`sudo shutdown -r now`, (err, stdout, stderr) => {
+exports.shut_down = function (_req, res) {
+  exec("sudo shutdown -r now", (err) => {
     if (err) {
-      console.error(`exec error: ${err}`);
-      return;
+      console.error("exec error");
+      return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
     }
-    console.log(`stdout: ${stdout}`);
-    console.log(`stderr: ${stderr}`);
     res.json({ code: "200", status: "success" });
   });
 };
 
-exports.reboot = function (req, res) {
+exports.reboot = function (_req, res) {
   // exec(`sudo reboot`, (err, stdout, stderr) => {
   //   if (err) {
   //     console.error(`exec error: ${err}`);
@@ -108,13 +92,9 @@ exports.reboot = function (req, res) {
     });
   });
 
-  pythonProcess.stderr.on("data", (data) => {
-    res.json({
-      code: "400",
-      status: "error",
-      error: `Python stderr: ${data}`
-    });
-    console.error(`Python stderr: ${data}`);
+  pythonProcess.stderr.on("data", () => {
+    console.error("Python stderr");
+    if (!res.headersSent) res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
   });
 
   // Handle the exit of the Python script

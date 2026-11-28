@@ -1,35 +1,22 @@
 const fs = require("fs");
 let common = require("./common");
 let admin_common = require("./admin_common");
+const { signToken, hashPassword, verifyPassword, needsPasswordUpgrade, logSecurityEvent } = require("./auth");
 
 global.INSERT = "insert";
 global.UPDATE = "update";
 global.DELETE = "delete";
 
 exports.get_quiz = function (req, res) {
-  let subject_id = req.query.subject_id;
-
-  common.selectAll(
-    "select * from quiz where subject_id = " +
-      subject_id +
-      " order by rand() limit 20",
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
-    }
-  );
+  const subject_id = parseInt(req.query.subject_id, 10);
+  if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
+  common.selectAll("select * from quiz where subject_id = ? order by rand() limit 20", [subject_id], function (callback) { res.json(callback); });
 };
 
 exports.get_all_quiz = function (req, res) {
-  let subject_id = req.query.subject_id;
-
-  common.selectAll(
-    "select * from quiz where subject_id = " + subject_id,
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
-    }
-  );
+  const subject_id = parseInt(req.query.subject_id, 10);
+  if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
+  common.selectAll("select * from quiz where subject_id = ?", [subject_id], function (callback) { res.json(callback); });
 };
 
 exports.get_course = function (req, res) {
@@ -376,48 +363,29 @@ ORDER BY
 // };
 
 exports.get_note = function (req, res) {
-  let subject_id = req.query.subject_id;
-
-  common.selectAll(
-    "select * from note where subject_id = " + subject_id,
-    function (callback) {
-      console.log(callback.code);
-      res.json(callback);
-    }
-  );
+  const subject_id = parseInt(req.query.subject_id, 10);
+  if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
+  common.selectAll("select * from note where subject_id = ?", [subject_id], function (callback) { res.json(callback); });
 };
 
 exports.get_result = function (req, res) {
-  let student_id = req.query.student_id;
-
-  common.selectAll(
-    "select * from quiz_results where student_id = " +
-      student_id +
-      " order by created_date desc",
-    function (call) {
-      res.json(call);
-    }
-  );
+  const student_id = parseInt(req.query.student_id, 10);
+  if (Number.isNaN(student_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid student_id" });
+  common.selectAll("select * from quiz_results where student_id = ? order by created_date desc", [student_id], function (call) { res.json(call); });
 };
 exports.get_result_detail = function (req, res) {
-  let result_id = req.query.result_id;
-
-  common.selectAll(
-    "select * from quiz_results where result_id = " + result_id,
-    function (call) {
-      if (call.code == SUCCESS) {
-        common.selectAll(
-          "select * from quiz_result_details where result_id = " + result_id,
-          function (call2) {
-            call.result[0]["quiz"] = call2.result;
-            res.json(call);
-          }
-        );
-      } else {
+  const result_id = parseInt(req.query.result_id, 10);
+  if (Number.isNaN(result_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid result_id" });
+  common.selectAll("select * from quiz_results where result_id = ?", [result_id], function (call) {
+    if (call.code == SUCCESS) {
+      common.selectAll("select * from quiz_result_details where result_id = ?", [result_id], function (call2) {
+        call.result[0]["quiz"] = call2.result;
         res.json(call);
-      }
+      });
+    } else {
+      res.json(call);
     }
-  );
+  });
 };
 
 exports.add_progress = function (req, res) {
@@ -534,45 +502,21 @@ exports.edit_course = function (req, res) {
 };
 
 exports.delete_course = function (req, res) {
-  let request = req.body;
-
-  common.select_first(
-    "select count(*) as count from subject where course_id = " +
-      request.course_id,
-    function (call) {
-      console.log(call.result.count);
-      let count = call.result.count;
-      if (count > 0) {
-        res.json({
-          status: "error",
-          code: "400",
-          error: "First you have to delete all the subjects under the course."
-        });
-      } else {
-        common.delete(
-          "course_id",
-          request.course_id,
-          "course",
-          function (callback1) {
-            res.json(callback1);
-          }
-        );
-      }
+  const course_id = parseInt(req.body.course_id, 10);
+  if (Number.isNaN(course_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid course_id" });
+  common.select_first("select count(*) as count from subject where course_id = ?", [course_id], function (call) {
+    if (call.code !== SUCCESS) return res.json(call);
+    if (call.result.count > 0) {
+      return res.json({ status: "error", code: "400", error: "First you have to delete all the subjects under the course." });
     }
-  );
+    common.delete("course_id", course_id, "course", function (callback1) { res.json(callback1); });
+  });
 };
 
 exports.get_all_subject = async function (req, res) {
-  let course_id = req.query.course_id;
-  let student_id = req.query.student_id;
-
-  common.selectAll(
-    "select * from subject where course_id = " + course_id,
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
-    }
-  );
+  const course_id = parseInt(req.query.course_id, 10);
+  if (Number.isNaN(course_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid course_id" });
+  common.selectAll("select * from subject where course_id = ?", [course_id], function (callback) { res.json(callback); });
 };
 
 exports.add_subject = function (req, res) {
@@ -754,15 +698,9 @@ exports.delete_note = function (req, res) {
 };
 
 exports.get_all_video = function (req, res) {
-  let subject_id = req.query.subject_id;
-
-  common.selectAll(
-    "select * from video where subject_id = " + subject_id,
-    function (call1) {
-      console.log(call1);
-      res.json(call1);
-    }
-  );
+  const subject_id = parseInt(req.query.subject_id, 10);
+  if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
+  common.selectAll("select * from video where subject_id = ?", [subject_id], function (call1) { res.json(call1); });
 };
 
 exports.edit_video = function (req, res) {
@@ -904,18 +842,23 @@ exports.add_multiple_quiz = function (req, res) {
 };
 
 exports.admin_login = function (req, res) {
-  let data = req.body;
-  console.log(data);
-
+  const data = req.body || {};
+  if (!data.admin_username || !data.admin_password) return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
   common.selectAll(
-    "select * from franchise where f_username = '" +
-      data.admin_username +
-      "' and f_password = '" +
-      data.admin_password +
-      "'",
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
+    "select * from franchise where f_username = ?",
+    [data.admin_username],
+    async function (callback) {
+      if (callback.code != SUCCESS) return res.status(401).json({ status: "error", code: "401", error: "Invalid credentials" });
+      const row = callback.result[0];
+      const ok = await verifyPassword(data.admin_password, row.f_password);
+      if (!ok) { logSecurityEvent(req, "admin_login_failed"); return res.status(401).json({ status: "error", code: "401", error: "Invalid credentials" }); }
+      if (needsPasswordUpgrade(row.f_password)) {
+        try { common.update({ f_password: await hashPassword(data.admin_password) }, "f_id", row.f_id, "franchise", () => {}); } catch (_e) {}
+      }
+      const safeRow = { f_id: row.f_id, f_name: row.f_name, f_username: row.f_username, f_email: row.f_email, f_phone: row.f_phone, box_id: row.box_id, is_active: row.is_active };
+      const response = { status: "success", code: SUCCESS, result: [safeRow] };
+      try { response.token = signToken({ id: row.f_id, role: "admin", username: row.f_username }); response.token_type = "Bearer"; } catch (_e) {}
+      return res.json(response);
     }
   );
 };

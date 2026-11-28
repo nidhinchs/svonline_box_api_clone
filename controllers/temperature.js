@@ -13,20 +13,14 @@ let common = require("./common");
 //   });
 // };
 
-exports.disable_access_point = function (req, res) {
-  exec(
-    `sudo systemctl disable dnsmasq && sudo systemctl disable hostapd`,
-    (err, stdout, stderr) => {
-      if (err) {
-        console.error(`exec error: ${err}`);
-        res.json({ code: "400", error: err });
-        return;
-      }
-      console.log(`stdout: ${stdout}`);
-      console.log(`stderr: ${stderr}`);
-      // res.json({ result: stdout });
+exports.disable_access_point = function (_req, res) {
+  exec("sudo systemctl disable dnsmasq && sudo systemctl disable hostapd", (err) => {
+    if (err) {
+      console.error("exec error");
+      return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
     }
-  );
+    res.json({ code: "200", status: "success" });
+  });
 };
 
 function check_temperature() {
@@ -42,15 +36,13 @@ function check_temperature() {
   });
 }
 
-exports.reboot = function (req, res) {
-  exec(`sudo reboot`, (err, stdout, stderr) => {
+exports.reboot = function (_req, res) {
+  exec("sudo reboot", (err) => {
     if (err) {
-      console.error(`exec error: ${err}`);
-      return;
+      console.error("exec error");
+      return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
     }
-    console.log(`stdout: ${stdout}`);
-    console.log(`stderr: ${stderr}`);
-    // res.json({ result: stdout });
+    res.json({ code: "200", status: "success" });
   });
 };
 
@@ -74,12 +66,8 @@ exports.disable_access_point1 = function (req, res) {
   });
 
   pythonProcess.stderr.on("data", (data) => {
-    res.json({
-      code: "400",
-      status: "error",
-      error: `Python stderr: ${data}`
-    });
-    console.error(`Python stderr: ${data}`);
+    console.error("Python stderr");
+    if (!res.headersSent) res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
   });
 
   // Handle the exit of the Python script
@@ -107,13 +95,8 @@ exports.enable_access_point = function (req, res) {
     // });
   });
 
-  pythonProcess.stderr.on("data", (data) => {
-    // res.json({
-    //   code: "400",
-    //   status: "error",
-    //   error: `Python stderr: ${data}`
-    // });
-    console.error(`Python stderr: ${data}`);
+  pythonProcess.stderr.on("data", () => {
+    console.error("Python stderr");
   });
 
   // Handle the exit of the Python script

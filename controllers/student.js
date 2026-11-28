@@ -1,6 +1,9 @@
 const fs = require("fs");
 let common = require("./common");
 let admin_common = require("./admin_common");
+const { signToken, hashPassword, verifyPassword, needsPasswordUpgrade, logSecurityEvent } = require("./auth");
+let config = require("../config/config").config();
+const crypto = require("crypto");
 
 global.INSERT = "insert";
 global.UPDATE = "update";
@@ -19,8 +22,10 @@ function getCurrentDate() {
 exports.signout = function (req, res) {
   let student_id = req.query.student_id;
 
+  const sid = parseInt(student_id, 10);
+  if (Number.isNaN(sid)) return res.status(400).json({ status: "error", code: "400", error: "Invalid student_id" });
   let obj = {
-    student_id: student_id,
+    student_id: sid,
     log_action: "logout",
     log_date: getCurrentDateTime()
   };
@@ -31,231 +36,198 @@ exports.signout = function (req, res) {
 };
 
 exports.login = function (req, res) {
-  let student_username = req.query.student_username;
-  let student_password = req.query.student_password;
-  let unique_id = req.query.unique_id;
+  const student_username = req.body?.student_username || req.query?.student_username;
+  const student_password = req.body?.student_password || req.query?.student_password;
+  const unique_id = req.body?.unique_id || req.query?.unique_id;
+
+  if (!student_username || !student_password) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
+  }
 
   common.selectAll(
-    "select * from student where student_username = '" +
-      student_username +
-      "' and student_password = '" +
-      student_password +
-      "'",
-    function (callback) {
-      console.log(callback);
+    "select * from student where student_username = ?",
+    [student_username],
+    async function (callback) {
       if (callback.code == 200) {
+        const found = callback.result[0];
+        const ok = await verifyPassword(student_password, found.student_password);
+        if (!ok) { logSecurityEvent(req, "login_failed"); return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." }); }
+        if (needsPasswordUpgrade(found.student_password)) {
+          try { common.update({ student_password: await hashPassword(student_password) }, "student_id", found.student_id, "student", () => {}); } catch (_e) {}
+        }
         common.selectAll(
-          "select * from student where student_username = '" +
-            student_username +
-            "' and student_password = '" +
-            student_password +
-            "' and" +
-            " start_date <='" +
-            getCurrentDate() +
-            "' and end_date >= '" +
-            getCurrentDate() +
-            "'",
+          "select * from student where student_username = ? and start_date <= ? and end_date >= ?",
+          [student_username, getCurrentDate(), getCurrentDate()],
           function (callback1) {
-            console.log(callback1);
             if (callback1.code == 200) {
-              console.log(callback1.result[0].unique_id);
-              if (
-                callback1.result[0].unique_id == "" ||
-                callback1.result[0].unique_id == undefined
-              ) {
+              const student = callback1.result[0];
+              const respondSafe = (cb) => {
+                const safe = { ...cb };
+                if (safe.result) safe.result = safe.result.map(({ student_password, f_password, ...rest }) => rest);
+                try {
+                  safe.token = signToken({ id: student.student_id, role: "student", username: student.student_username });
+                  safe.token_type = "Bearer";
+                } catch (_e) {}
+                res.json(safe);
+              };
+              if (!student.unique_id) {
                 common.execute_query(
-                  "update student set unique_id = '" +
-                    unique_id +
-                    "' where student_username = '" +
-                    student_username +
-                    "' and student_password = '" +
-                    student_password +
-                    "'",
-                  function (call1) {
+                  "update student set unique_id = ? where student_id = ?",
+                  [unique_id, student.student_id],
+                  function () {
                     let obj = {
-                      student_id: callback1.student_id,
+                      student_id: student.student_id,
                       log_name: "login",
                       log_time: getCurrentDateTime(),
                       created_date: getCurrentDateTime()
                     };
-
-                    common.insert(obj, "student_log", function (call2) {
-                      res.json(callback1);
+                    common.insert(obj, "student_log", function () {
+                      respondSafe(callback1);
                     });
                   }
                 );
-              } else if (callback1.result[0].unique_id == unique_id) {
+              } else if (student.unique_id == unique_id) {
                 let obj = {
-                  student_id: callback1.student_id,
+                  student_id: student.student_id,
                   log_name: "login",
                   log_time: getCurrentDateTime(),
                   created_date: getCurrentDateTime()
                 };
-
-                common.insert(obj, "student_log", function (call2) {
-                  res.json(callback1);
+                common.insert(obj, "student_log", function () {
+                  respondSafe(callback1);
                 });
               } else {
                 res.json({
                   status: "error",
                   code: "500",
-                  error:
-                    "You previously login with some another device. Please contact admin for change device."
+                  error: "You previously login with some another device. Please contact admin for change device."
                 });
               }
             } else {
-              res.json({
-                status: "error",
-                code: "700",
-                error: "Your subscription is ended. please contact admin."
-              });
+              res.json({ status: "error", code: "700", error: "Your subscription is ended. please contact admin." });
             }
           }
         );
       } else {
-        res.json({
-          status: "error",
-          code: "500",
-          error: "Your username or password is incorrect."
-        });
+        res.json({ status: "error", code: "500", error: "Your username or password is incorrect." });
       }
-      // res.json(callback);
     }
   );
 
-  // common.selectAll(
-  //   "select * from student where student_username = '" +
-  //     student_username +
-  //     "' and student_password = '" +
-  //     student_password +
-  //     "' and start_date <='" +
-  //     getCurrentDate() +
-  //     "' and end_date >= '" +
-  //     getCurrentDate() +
-  //     "'",
-  //   function (callback) {
-  //     console.log(callback);
-  //     res.json(callback);
-  //   }
-  // );
 };
 
 exports.check_device_for_reset_pwd = function (req, res) {
-  let student_username = req.query.student_username;
-  let unique_id = req.query.unique_id;
-
-  common.selectAll(
-    "select * from student where student_username = '" +
-      student_username +
-      "' and unique_id = '" +
-      unique_id +
-      "'",
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
-    }
-  );
+  const { student_username, unique_id } = req.query;
+  if (!student_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  common.selectAll("select student_id, student_username from student where student_username = ? and unique_id = ?", [student_username, unique_id], function (callback) {
+    res.json(callback);
+  });
 };
 exports.f_check_device_for_reset_pwd = function (req, res) {
-  let student_username = req.query.f_username;
-  let unique_id = req.query.unique_id;
-
-  common.selectAll(
-    "select * from franchise where f_username = '" +
-      student_username +
-      "' and unique_id = '" +
-      unique_id +
-      "'",
-    function (callback) {
-      console.log(callback);
-      res.json(callback);
-    }
-  );
+  const { f_username, unique_id } = req.query;
+  if (!f_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  common.selectAll("select f_id, f_username from franchise where f_username = ? and unique_id = ?", [f_username, unique_id], function (callback) {
+    res.json(callback);
+  });
 };
 
-exports.change_pwd = function (req, res) {
-  let student_username = req.query.student_username;
-  let student_password = req.query.student_password;
-
-  let obj = {
-    student_password: student_password
-  };
-
-  common.update(
-    obj,
-    "student_username",
-    student_username,
-    "student",
-    function (call1) {
-      res.json(call1);
-    }
-  );
+exports.change_pwd = async function (req, res) {
+  const student_username = req.query.student_username || req.body?.student_username;
+  const student_password = req.query.student_password || req.body?.student_password;
+  const reset_token = req.query.reset_token || req.body?.reset_token;
+  if (!student_username || !student_password) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  if (config.auth_required && !consumeResetToken("student", student_username, reset_token)) {
+    return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
+  }
+  const hashed = await hashPassword(student_password);
+  common.update({ student_password: hashed }, "student_username", student_username, "student", function (call1) { logSecurityEvent(req, "password_changed"); res.json(call1); });
 };
-exports.f_change_pwd = function (req, res) {
-  let student_username = req.query.f_username;
-  let student_password = req.query.f_password;
-
-  let obj = {
-    f_password: student_password
-  };
-
-  common.update(
-    obj,
-    "f_username",
-    student_username,
-    "franchise",
-    function (call1) {
-      res.json(call1);
-    }
-  );
+exports.f_change_pwd = async function (req, res) {
+  const f_username = req.query.f_username || req.body?.f_username;
+  const f_password = req.query.f_password || req.body?.f_password;
+  const reset_token = req.query.reset_token || req.body?.reset_token;
+  if (!f_username || !f_password) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  if (config.auth_required && !consumeResetToken("franchise", f_username, reset_token)) {
+    return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
+  }
+  const hashed = await hashPassword(f_password);
+  common.update({ f_password: hashed }, "f_username", f_username, "franchise", function (call1) { logSecurityEvent(req, "f_password_changed"); res.json(call1); });
 };
 
 exports.f_login = function (req, res) {
-  let student_username = req.body.f_username;
-  let student_password = req.body.f_password;
-  let unique_id = req.body.unique_id;
+  const student_username = req.body.f_username;
+  const student_password = req.body.f_password;
+  const unique_id = req.body.unique_id;
+  if (!student_username || !student_password) return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
 
   common.selectAll(
-    "select * from franchise where f_username = '" +
-      student_username +
-      "' and f_password = '" +
-      student_password +
-      "'",
-    function (callback1) {
+    "select * from franchise where f_username = ?",
+    [student_username],
+    async function (callback1) {
       if (callback1.code == 200) {
-        console.log(callback1);
-        if (
-          callback1.result[0].unique_id == "" ||
-          callback1.result[0].unique_id == undefined
-        ) {
-          common.execute_query(
-            "update franchise set unique_id = '" +
-              unique_id +
-              "' where f_username = '" +
-              student_username +
-              "' and f_password = '" +
-              student_password +
-              "'",
-            function (call1) {
-              console.log(call1);
-              res.json(callback1);
-            }
-          );
-        } else if (callback1.result[0].unique_id == unique_id) {
-          res.json(callback1);
+        const row = callback1.result[0];
+        const ok = await verifyPassword(student_password, row.f_password);
+        if (!ok) { logSecurityEvent(req, "f_login_failed"); return res.json({ status: "error", code: "500", error: "Invalid credentials" }); }
+        if (needsPasswordUpgrade(row.f_password)) {
+          try { common.update({ f_password: await hashPassword(student_password) }, "f_id", row.f_id, "franchise", () => {}); } catch (_e) {}
+        }
+        const safe = { ...callback1, result: callback1.result.map(({ f_password, ...rest }) => rest) };
+        try { safe.token = signToken({ id: row.f_id, role: "franchise", username: row.f_username }); safe.token_type = "Bearer"; } catch (_e) {}
+        if (!row.unique_id) {
+          common.execute_query("update franchise set unique_id = ? where f_id = ?", [unique_id, row.f_id], function () { res.json(safe); });
+        } else if (row.unique_id == unique_id) {
+          res.json(safe);
         } else {
-          res.json({
-            status: "error",
-            code: "500",
-            error:
-              "You previously login with some another device. Please contact admin for change device."
-          });
+          res.json({ status: "error", code: "500", error: "You previously login with some another device. Please contact admin for change device." });
         }
       } else {
-        res.json(callback1);
+        res.json({ status: "error", code: "500", error: "Invalid credentials" });
       }
     }
   );
+};
+
+const passwordResetTokens = new Map(); // key: token, value: {type, username, expires}
+function createResetToken(type, username) {
+  const token = crypto.randomBytes(24).toString("hex");
+  passwordResetTokens.set(token, { type, username, expires: Date.now() + 15 * 60 * 1000 });
+  return token;
+}
+function consumeResetToken(type, username, token) {
+  const rec = passwordResetTokens.get(token);
+  if (!rec) return false;
+  if (rec.type !== type || rec.username !== username || rec.expires < Date.now()) {
+    passwordResetTokens.delete(token);
+    return false;
+  }
+  passwordResetTokens.delete(token);
+  return true;
+}
+
+exports.request_password_reset = function (req, res) {
+  const username = req.body?.student_username || req.query?.student_username;
+  if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
+  common.selectAll("select student_id, student_username from student where student_username = ?", [username], function (cb) {
+    if (cb.code !== 200) return res.json({ status: "success", code: "200", message: "If account exists, reset token created" });
+    const token = createResetToken("student", username);
+    logSecurityEvent(req, "password_reset_requested");
+    const response = { status: "success", code: "200", message: "Reset token created" };
+    if (process.env.NODE_ENV !== "production") response.reset_token = token;
+    res.json(response);
+  });
+};
+
+exports.request_f_password_reset = function (req, res) {
+  const username = req.body?.f_username || req.query?.f_username;
+  if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
+  common.selectAll("select f_id, f_username from franchise where f_username = ?", [username], function (cb) {
+    if (cb.code !== 200) return res.json({ status: "success", code: "200", message: "If account exists, reset token created" });
+    const token = createResetToken("franchise", username);
+    logSecurityEvent(req, "f_password_reset_requested");
+    const response = { status: "success", code: "200", message: "Reset token created" };
+    if (process.env.NODE_ENV !== "production") response.reset_token = token;
+    res.json(response);
+  });
 };
 
 exports.check_student_status = function (req, res) {
@@ -271,19 +243,15 @@ exports.check_student_status = function (req, res) {
 exports.get_profile = async function (req, res) {
   try {
     let student_id = parseInt(req.query.student_id, 10);
-
-    if (isNaN(student_id)) {
-      return res.json({
-        code: "400",
-        status: "fail",
-        message: "Invalid student_id parameter."
-      });
+    if (isNaN(student_id)) return res.json({ code: "400", status: "fail", message: "Invalid student_id parameter." });
+    if (req.user?.role === "student" && Number(req.user.id) !== student_id) {
+      return res.status(403).json({ status: "error", code: "403", error: "Forbidden" });
     }
 
-    // 1. Fetch Student Profile
     const studentData = await new Promise((resolve) =>
       common.selectAll(
-        `SELECT * FROM student WHERE student_id = ${student_id}`,
+        "SELECT student_id,student_name,student_phone,student_email,student_address,student_pic,student_username,start_date,end_date,is_externally_added,login_flag,unique_id,is_delete,is_active,created_by,created_date,modified_by,modified_date,ip_address FROM student WHERE student_id = ?",
+        [student_id],
         resolve
       )
     );
@@ -520,24 +488,22 @@ exports.get_profile = async function (req, res) {
         });*/
 // };
 
-exports.add_student = function (req, res) {
-  let result = req.body;
+exports.add_student = async function (req, res) {
+  let result = req.body || {};
+  if (!result.student_phone || !result.student_username) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing required fields" });
+  }
 
   let obj = {
     student_name: result.student_name,
-    student_phone:
-      result.student_phone == undefined ? null : result.student_phone,
-    student_email:
-      result.student_email == undefined ? null : result.student_email,
-    student_address:
-      result.student_address == undefined ? null : result.student_address,
-    student_pic: result.student_pic == undefined ? null : result.student_pic,
-    student_username:
-      result.student_username == undefined ? null : result.student_username,
-    student_password:
-      result.student_password == undefined ? null : result.student_password,
-    start_date: result.start_date == undefined ? null : result.start_date,
-    end_date: result.end_date == undefined ? null : result.end_date,
+    student_phone: result.student_phone ?? null,
+    student_email: result.student_email ?? null,
+    student_address: result.student_address ?? null,
+    student_pic: result.student_pic ?? null,
+    student_username: result.student_username ?? null,
+    student_password: result.student_password ? await hashPassword(result.student_password) : null,
+    start_date: result.start_date ?? null,
+    end_date: result.end_date ?? null,
     is_externally_added: 1,
     is_active: 1,
     is_delete: 1,
@@ -546,11 +512,8 @@ exports.add_student = function (req, res) {
   };
 
   common.select_first(
-    "select * from student where student_phone = '" +
-      result.student_phone +
-      "' or student_username = '" +
-      result.student_username +
-      "'",
+    "select * from student where student_phone = ? or student_username = ?",
+    [result.student_phone, result.student_username],
     function (call1) {
       if (call1.code == 200) {
         res.json({
@@ -660,16 +623,12 @@ exports.get_attendance_report_by_student = function (req, res) {
 };
 
 exports.call_reset_device = function (req, res) {
-  let result = req.body;
-
-  common.execute_query(
-    "update student set unique_id = NULL where student_id = " +
-      result.student_id,
-    function (callback1) {
-      console.log(callback1);
-      res.json(callback1);
-    }
-  );
+  const request = req.body;
+  const studentId = parseInt(request.student_id, 10);
+  if (Number.isNaN(studentId)) return res.status(400).json({ status: "error", code: "400", error: "Invalid student_id" });
+  common.execute_query("update student set unique_id = NULL where student_id = ?", [studentId], function (call) {
+    res.json(call);
+  });
 };
 
 exports.get_student = function (req, res) {

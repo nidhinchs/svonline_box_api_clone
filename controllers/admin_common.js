@@ -5,58 +5,34 @@ global.getCurrentDateTime = function () {
   return moment.tz(new Date(), "Asia/Kolkata").format("YYYY-MM-DD HH:mm:ss");
 };
 
+function isSafeIdentifier(name) {
+  return /^[a-zA-Z0-9_]+$/.test(String(name || ""));
+}
+
 exports.insert = function (object, table, callback) {
-  //todo example of object
-  /*let site_obj = {
-        site_name: site.site_name,
-        address: (site.address == undefined) ? null : site.address,
-        point: (site.point == undefined) ? null : site.point
-    };*/
-  // console.log(site);
-  let query = "INSERT INTO " + table + " SET ?";
-  connection.query(
-    "INSERT INTO " + table + " SET ?",
-    object,
-    function (error, results, fields) {
-      console.log(query);
-      if (error) {
-        callback({ status: "fail", code: ERROR, error: error.message });
-        console.log(callback);
-      } else {
-        callback({
-          status: "success",
-          code: SUCCESS,
-          cust_id: results.insertId
-        });
-        console.log(callback);
-      }
+  if (!isSafeIdentifier(table)) return callback({ status: "fail", code: ERROR, error: "Invalid table" });
+  connection.query("INSERT INTO ?? SET ?", [table, object], function (error, results) {
+    if (error) {
+      console.error("DB error:", error.code || error.message);
+      callback({ status: "fail", code: ERROR, error: "Database error" });
+    } else {
+      callback({ status: "success", code: SUCCESS, cust_id: results.insertId });
     }
-  );
+  });
 };
 
 exports.update = function (object, unique_id_name, unique_id, table, callback) {
-  //todo example of object
-  /*let site_obj = {
-        site_name: site.site_name,
-        address: (site.address == undefined) ? null : site.address,
-        point: (site.point == undefined) ? null : site.point
-    };*/
-  // console.log(site);
-  let query = "UPDATE " + table + " SET ? WHERE " + unique_id_name + " =?";
-  connection.query(
-    query,
-    [object, unique_id],
-    function (error, results, fields) {
-      console.log(query);
-      if (error) {
-        callback({ status: "fail", code: ERROR, error: error.message });
-        console.log(callback);
-      } else {
-        callback({ status: "success", code: SUCCESS });
-        console.log(callback);
-      }
+  if (!isSafeIdentifier(table) || !isSafeIdentifier(unique_id_name)) {
+    return callback({ status: "fail", code: ERROR, error: "Invalid identifier" });
+  }
+  connection.query("UPDATE ?? SET ? WHERE ?? = ?", [table, object, unique_id_name, unique_id], function (error) {
+    if (error) {
+      console.error("DB error:", error.code || error.message);
+      callback({ status: "fail", code: ERROR, error: "Database error" });
+    } else {
+      callback({ status: "success", code: SUCCESS });
     }
-  );
+  });
 };
 
 exports.delete = function (unique_id_name, unique_id, table, callback) {
@@ -79,67 +55,45 @@ exports.delete = function (unique_id_name, unique_id, table, callback) {
     }
   });
 };
-exports.delete_direct = function (query, callback) {
-  //todo example of object
-  /*let site_obj = {
-        site_name: site.site_name,
-        address: (site.address == undefined) ? null : site.address,
-        point: (site.point == undefined) ? null : site.point
-    };*/
-  // console.log(site);
+exports.delete_direct = function (_query, callback) {
+  console.error("delete_direct blocked: raw SQL disabled");
+  callback({ status: "fail", code: ERROR, error: "Operation not allowed" });
+};
 
-  connection.query(query, function (error, results, fields) {
-    console.log(query);
+exports.select_first = function (query, params, callback) {
+  if (typeof params === "function") { callback = params; params = []; }
+  connection.query(query, params, (error, results) => {
     if (error) {
-      callback({ status: "fail", code: ERROR, error: error.message });
-      console.log(callback);
+      console.error("DB error:", error.code || error.message);
+      callback({ status: "fail", code: ERROR, error: "Database error" });
+    } else if (results.length == 0) {
+      callback({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
     } else {
-      callback({ status: "success", code: SUCCESS });
-      console.log(callback);
+      callback({ status: "success", code: SUCCESS, result: results[0] });
     }
   });
 };
 
-exports.select_first = function (query, callback) {
-  connection.query(query, (error, results, fields) => {
-    console.log(query);
+exports.selectAll = function (query, params, callback) {
+  if (typeof params === "function") { callback = params; params = []; }
+  connection.query(query, params, (error, results) => {
     if (error) {
-      console.log(error.message);
-      console.log(error);
-      callback({ status: "fail", code: ERROR, error: error.message });
+      console.error("DB error:", error.code || error.message);
+      callback({ status: "fail", code: ERROR, error: "Database error" });
+    } else if (results.length == 0) {
+      callback({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
     } else {
-      if (results.length == 0) {
-        callback({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
-      } else {
-        callback({ status: "success", code: SUCCESS, result: results[0] });
-      }
+      callback({ status: "success", code: SUCCESS, result: results });
     }
   });
 };
 
-exports.selectAll = function (query, callback) {
-  connection.query(query, (error, results, fields) => {
-    console.log(query);
+exports.execute_query = function (query, params, callback) {
+  if (typeof params === "function") { callback = params; params = []; }
+  connection.query(query, params, (error) => {
     if (error) {
-      console.log(error.message);
-      callback({ status: "fail", code: ERROR, error: error.message });
-    } else {
-      if (results.length == 0) {
-        callback({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
-      } else {
-        callback({ status: "success", code: SUCCESS, result: results });
-      }
-    }
-  });
-};
-
-exports.execute_query = function (query, callback) {
-  console.log(query);
-  connection.query(query, (error, results, fields) => {
-    console.log(query);
-    if (error) {
-      console.log(error.message);
-      callback({ status: "fail", code: ERROR, error: error.message });
+      console.error("DB error:", error.code || error.message);
+      callback({ status: "fail", code: ERROR, error: "Database error" });
     } else {
       callback({ status: "success", code: SUCCESS });
     }

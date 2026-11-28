@@ -41,6 +41,40 @@ build/Release
 node_modules/
 jspm_packages/
 
+# Environment / secrets
+.env
+.env.*
+!.env.example
+config/config.json
+config/config.local.json
+config/*.local.json
+*.pem
+*.key
+*.crt
+*.p12
+
+# Backups / dumps / local history
+config/backups/
+*.sql
+*.dump
+.history/
+.lh/
+
+# Uploads / runtime files
+uploads/
+public/videoes/
+public/videos/
+public/notes/
+downloads/
+out/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+jspm_packages/
+
 # TypeScript v1 declaration files
 typings/
 

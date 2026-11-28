@@ -11,33 +11,21 @@ exports.update_video_data = function (req, res) {};
 
 exports.update_course = function (req, res) {
   let request = req.query;
+  const boxId = parseInt(request.box_id, 10);
+  const courseId = parseInt(request.course_id, 10);
+  if (Number.isNaN(boxId) || Number.isNaN(courseId)) return res.status(400).json({ status: "error", code: "400", error: "Invalid parameters" });
 
   check_connection(function (connected) {
     if (connected == 1) {
       admin_common.select_first(
-        "select * from box_update_status where device_id = " + request.box_id,
+        "select * from box_update_status where device_id = ?",
+        [boxId],
         function (callback1) {
           console.log(callback1.code);
           if (callback1.code == SUCCESS) {
-            updateAllData(
-              1,
-              callback1.result.last_updated_log_id,
-              request.course_id,
-              request.box_id,
-              function (call2) {
-                res.json(call2);
-              }
-            );
+            updateAllData(1, callback1.result.last_updated_log_id, courseId, boxId, function (call2) { res.json(call2); });
           } else if (callback1.code == ERROR_EMPTY) {
-            updateAllData(
-              0,
-              0,
-              request.course_id,
-              request.box_id,
-              function (call3) {
-                res.json(call3);
-              }
-            );
+            updateAllData(0, 0, courseId, boxId, function (call3) { res.json(call3); });
           } else {
             res.json(callback1);
           }
@@ -57,10 +45,8 @@ async function updateAllData(
   callback
 ) {
   admin_common.selectAll(
-    "select * from trigger_log where course_id = " +
-      course_id +
-      " and log_id > " +
-      last_updated_log_id,
+    "select * from trigger_log where course_id = ? and log_id > ?",
+    [course_id, last_updated_log_id || 0],
     async function (call1) {
       if (call1.code == SUCCESS) {
         let response = {};
@@ -131,7 +117,8 @@ function storeUpdatedId(box_id, log_id) {
   };
 
   admin_common.select_first(
-    "select status_id from box_update_status where box_id = " + box_id,
+    "select status_id from box_update_status where box_id = ?",
+    [box_id],
     function (call1) {
       console.log(call1.code);
       if (call1.code == SUCCESS) {
@@ -181,7 +168,7 @@ function delete_data(item, callback) {
   const fs = require("fs");
   if (item.table_name == "video") {
     common.select_first(
-      "select video_path from video where video_id = " + item.primary_key_id,
+      "select video_path from video where video_id = ?", [parseInt(item.primary_key_id,10)],
       function (call2) {
         if (call2.code == SUCCESS) {
           fs.unlink(call2.result.video_path, function (err, result) {
@@ -206,7 +193,7 @@ function delete_data(item, callback) {
     );
   } else if (item.table_name == "note") {
     common.select_first(
-      "select note_path from note where note_id = " + item.primary_key_id,
+      "select note_path from note where note_id = ?", [parseInt(item.primary_key_id,10)],
       function (call2) {
         fs.unlink(call2.result.video_path, function (err, result) {
           next(err, list);
@@ -264,16 +251,14 @@ const downloadFile = (url, callback) => {
   });
 };
 
-function insert_data(item, callback) {
-  let query =
-    "select * from " +
-    item.table_name +
-    " where " +
-    item.primary_key_name +
-    " = " +
-    item.primary_key_id;
+const ALLOWED_SYNC_TABLES = new Set(["course","subject","video","note","quiz"]);
+function isSafeIdent(v){ return /^[a-zA-Z0-9_]+$/.test(String(v||"")); }
 
-  admin_common.select_first(query, function (call1) {
+function insert_data(item, callback) {
+  if (!ALLOWED_SYNC_TABLES.has(item.table_name) || !isSafeIdent(item.primary_key_name)) return callback({ status:"fail", code:ERROR, error:"Invalid sync metadata" });
+  const pk = parseInt(item.primary_key_id,10);
+  if (Number.isNaN(pk)) return callback({ status:"fail", code:ERROR, error:"Invalid key" });
+  admin_common.select_first("select * from ?? where ?? = ?", [item.table_name, item.primary_key_name, pk], function (call1) {
     if (call1.code == SUCCESS) {
       if (item.table_name == "video") {
         downloadFile(call1.result.video_path, function (callback1) {
@@ -320,15 +305,10 @@ function insert_data(item, callback) {
 }
 
 function update_data(item, callback) {
-  let query =
-    "select * from " +
-    item.table_name +
-    " where " +
-    item.primary_key_name +
-    " = " +
-    item.primary_key_id;
-
-  admin_common.select_first(query, function (call1) {
+  if (!ALLOWED_SYNC_TABLES.has(item.table_name) || !isSafeIdent(item.primary_key_name)) return callback({ status:"fail", code:ERROR, error:"Invalid sync metadata" });
+  const pk = parseInt(item.primary_key_id,10);
+  if (Number.isNaN(pk)) return callback({ status:"fail", code:ERROR, error:"Invalid key" });
+  admin_common.select_first("select * from ?? where ?? = ?", [item.table_name, item.primary_key_name, pk], function (call1) {
     if (call1.code == SUCCESS) {
       if (item.table_name == "video" || item.table_name == "note") {
         fs.unlink(call1.result.video_path, function (err, result) {
@@ -396,13 +376,16 @@ exports.ping = function (req, res) {
   let request = req.query;
   check_connection(function (connected) {
     if (connected == 1) {
-      admin_common.select_first(
-        "select * from box where box_id = " + request.box_id,
-        function (call1) {
+  const boxId = parseInt(request.box_id,10);
+  if (Number.isNaN(boxId)) return res.status(400).json({status:"error",code:"400",error:"Invalid box_id"});
+  admin_common.select_first(
+    "select * from box where box_id = ?",
+    [boxId],
+    function (call1) {
           if (call1.code == SUCCESS) {
             let obj = {
-              box_id: request.box_id,
-              created_by: request.box_id,
+              box_id: boxId,
+              created_by: boxId,
               created_date: getCurrentDateTime()
             };
             admin_common.insert(obj, "box_health", function (callback) {
@@ -451,18 +434,17 @@ function check_connection(callback) {
 }
 
 exports.update_subject_data = function (req, res) {
-  let created_date = req.query.created_date;
+  const created_date = req.query.created_date;
+  if (!created_date || Number.isNaN(Date.parse(created_date))) {
+    return res.status(400).json({ status: "error", code: "400", error: "Invalid created_date" });
+  }
 
   check_connection(function (connected) {
     if (connected == 1) {
-      let query =
-        "select * from subject where created_date <'" +
-        created_date +
-        "' and modified_date >'" +
-        created_date +
-        "'";
-
-      admin_common.selectAll(query, function (callback) {
+      admin_common.selectAll(
+        "select * from subject where created_date < ? and modified_date > ?",
+        [created_date, created_date],
+        function (callback) {
         if (callback.code == SUCCESS) {
           //there is data to update so first update it and then insert the new data.
           common.updateMultiple(
@@ -490,9 +472,7 @@ exports.update_subject_data = function (req, res) {
 };
 
 function insert_subject_data(created_date, callback) {
-  let query2 =
-    "select * from subject where created_date >'" + created_date + "'";
-  admin_common.selectAll(query2, function (callback2) {
+  admin_common.selectAll("select * from subject where created_date > ?", [created_date], function (callback2) {
     if (callback2.code == SUCCESS) {
       var table_fields =
         "(subject_id,course_id,subject_name,subject_desc," +
