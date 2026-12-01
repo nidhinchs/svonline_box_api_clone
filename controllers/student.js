@@ -1,7 +1,7 @@
 const fs = require("fs");
 let common = require("./common");
 let admin_common = require("./admin_common");
-const { signToken, hashPassword, verifyPassword, needsPasswordUpgrade, logSecurityEvent } = require("./auth");
+const { signToken, hashPassword, verifyPassword, needsPasswordUpgrade, isMd5Hash, logSecurityEvent } = require("./auth");
 let config = require("../config/config").config();
 const crypto = require("crypto");
 
@@ -52,7 +52,7 @@ exports.login = function (req, res) {
         const found = callback.result[0];
         const ok = await verifyPassword(student_password, found.student_password);
         if (!ok) { logSecurityEvent(req, "login_failed"); return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." }); }
-        if (needsPasswordUpgrade(found.student_password)) {
+        if (needsPasswordUpgrade(found.student_password, student_password)) {
           try { common.update({ student_password: await hashPassword(student_password) }, "student_id", found.student_id, "student", () => {}); } catch (_e) {}
         }
         common.selectAll(
@@ -139,7 +139,7 @@ exports.change_pwd = async function (req, res) {
   if (config.auth_required && !consumeResetToken("student", student_username, reset_token)) {
     return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
   }
-  const hashed = await hashPassword(student_password);
+  const hashed = config.legacy_md5_passwords && isMd5Hash(student_password) ? student_password : await hashPassword(student_password);
   common.update({ student_password: hashed }, "student_username", student_username, "student", function (call1) { logSecurityEvent(req, "password_changed"); res.json(call1); });
 };
 exports.f_change_pwd = async function (req, res) {
@@ -150,7 +150,7 @@ exports.f_change_pwd = async function (req, res) {
   if (config.auth_required && !consumeResetToken("franchise", f_username, reset_token)) {
     return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
   }
-  const hashed = await hashPassword(f_password);
+  const hashed = config.legacy_md5_passwords && isMd5Hash(f_password) ? f_password : await hashPassword(f_password);
   common.update({ f_password: hashed }, "f_username", f_username, "franchise", function (call1) { logSecurityEvent(req, "f_password_changed"); res.json(call1); });
 };
 
@@ -168,7 +168,7 @@ exports.f_login = function (req, res) {
         const row = callback1.result[0];
         const ok = await verifyPassword(student_password, row.f_password);
         if (!ok) { logSecurityEvent(req, "f_login_failed"); return res.json({ status: "error", code: "500", error: "Invalid credentials" }); }
-        if (needsPasswordUpgrade(row.f_password)) {
+        if (needsPasswordUpgrade(row.f_password, student_password)) {
           try { common.update({ f_password: await hashPassword(student_password) }, "f_id", row.f_id, "franchise", () => {}); } catch (_e) {}
         }
         const safe = { ...callback1, result: callback1.result.map(({ f_password, ...rest }) => rest) };

@@ -37,20 +37,48 @@ function isBcryptHash(value) {
   return typeof value === "string" && /^\$2[aby]\$\d{2}\$/.test(value);
 }
 
+function isMd5Hash(value) {
+  return typeof value === "string" && /^[a-f0-9]{32}$/i.test(value);
+}
+
 async function hashPassword(plain) {
   return bcrypt.hash(String(plain), 12);
 }
 
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+function md5Hex(value) {
+  return crypto.createHash("md5").update(String(value)).digest("hex");
+}
+
 async function verifyPassword(plain, stored) {
   if (stored == null) return false;
+  const submitted = String(plain);
   const s = String(stored);
-  if (isBcryptHash(s)) return bcrypt.compare(String(plain), s);
-  if (config.legacy_plaintext_passwords) return crypto.timingSafeEqual(Buffer.from(s), Buffer.from(String(plain)));
+  if (isBcryptHash(s)) return bcrypt.compare(submitted, s);
+  if (config.legacy_plaintext_passwords && safeEqual(s, submitted)) return true;
+  if (config.legacy_md5_passwords) {
+    if (isMd5Hash(submitted) && safeEqual(s, submitted)) return true;
+    if (safeEqual(s, md5Hex(submitted))) return true;
+  }
   return false;
 }
 
-function needsPasswordUpgrade(stored) {
-  return config.legacy_plaintext_passwords && !isBcryptHash(stored);
+function needsPasswordUpgrade(stored, submitted) {
+  const s = String(stored);
+  if (isBcryptHash(s)) return false;
+  if (
+    config.legacy_md5_passwords &&
+    isMd5Hash(submitted) &&
+    safeEqual(s, submitted)
+  ) {
+    return false;
+  }
+  return config.legacy_plaintext_passwords || config.legacy_md5_passwords;
 }
 
 function authMiddleware(req, res, next) {
@@ -105,6 +133,7 @@ module.exports = {
   verifyPassword,
   needsPasswordUpgrade,
   isBcryptHash,
+  isMd5Hash,
   logSecurityEvent,
   PUBLIC_PATHS
 };

@@ -56,6 +56,7 @@ exports.config = function () {
     jwt_expires_in: process.env.JWT_EXPIRES_IN || "7d",
     auth_required: boolEnv("AUTH_REQUIRED", false),
     legacy_plaintext_passwords: boolEnv("LEGACY_PLAINTEXT_PASSWORDS", true),
+    legacy_md5_passwords: boolEnv("LEGACY_MD5_PASSWORDS", false),
     import_db: {
       host: process.env.IMPORT_DB_HOST || fileCfg.import_db?.host,
       port: Number(process.env.IMPORT_DB_PORT || fileCfg.import_db?.port || 3306),

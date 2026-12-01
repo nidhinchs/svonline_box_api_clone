@@ -20,6 +20,7 @@
   JWT_EXPIRES_IN=7d
   AUTH_REQUIRED=true           # only after all clients send Bearer token
   LEGACY_PLAINTEXT_PASSWORDS=true  # keep true during migration, then false
+  LEGACY_MD5_PASSWORDS=true         # keep true while DB/client use MD5; disable only after migration
   ADMIN_API_KEY=<strong-random>
   DANGEROUS_ENDPOINTS_ENABLED=false
   DOWNLOAD_ALLOWED_HOSTS=kashtomiseswsaumilconxole.com
