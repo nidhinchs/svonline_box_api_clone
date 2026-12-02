@@ -24,7 +24,7 @@
   ADMIN_API_KEY=<strong-random>
   DANGEROUS_ENDPOINTS_ENABLED=false
   DOWNLOAD_ALLOWED_HOSTS=kashtomiseswsaumilconxole.com
-  TLS_ENABLED=false            # prefer TLS at reverse proxy; true only with valid cert files
+  TLS_ENABLED=true             # requires valid cert files at TLS_KEY_PATH/TLS_CERT_PATH
   ```
 - [ ] **Do not commit** `.env`, certs, dumps, backups, `node_modules`.
 

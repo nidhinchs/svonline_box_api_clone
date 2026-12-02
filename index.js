@@ -130,11 +130,20 @@ app.set("port", port);
 
 const tlsKey = process.env.TLS_KEY_PATH || "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/privkey.pem";
 const tlsCert = process.env.TLS_CERT_PATH || "/etc/letsencrypt/live/kashtomiseswsaumilconxole.com/fullchain.pem";
+const tlsExplicitlyEnabled = process.env.TLS_ENABLED === "true";
+const tlsExplicitlyDisabled = process.env.TLS_ENABLED === "false";
+const tlsAvailable = fs.existsSync(tlsKey) && fs.existsSync(tlsCert);
 let server;
-if (process.env.TLS_ENABLED === "true" && fs.existsSync(tlsKey) && fs.existsSync(tlsCert)) {
+if (tlsExplicitlyEnabled && !tlsAvailable) {
+  console.error(`TLS enabled but certificate files not found: ${tlsKey} / ${tlsCert}`);
+  process.exit(1);
+}
+if (tlsAvailable && !tlsExplicitlyDisabled) {
   server = require("https").createServer({ key: fs.readFileSync(tlsKey), cert: fs.readFileSync(tlsCert) }, app);
+  console.log("HTTPS enabled");
 } else {
   server = require("http").createServer(app);
+  console.log("HTTPS disabled; using HTTP");
 }
 
 if (process.env.AUTO_SYNC_ON_STARTUP === "true") {
