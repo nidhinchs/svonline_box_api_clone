@@ -20,8 +20,11 @@ exports.get_all_quiz = function (req, res) {
 };
 
 exports.get_course = function (req, res) {
-  common.selectAll("select * from course", function (callback) {
-    console.log(callback);
+  const query = `SELECT
+    c.*,
+    (SELECT COUNT(*) FROM subject s WHERE s.course_id = c.course_id) AS no_of_subject
+  FROM course c`;
+  common.selectAll(query, function (callback) {
     res.json(callback);
   });
 };
