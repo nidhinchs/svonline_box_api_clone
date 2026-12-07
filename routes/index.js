@@ -50,6 +50,8 @@ router.get("/api/reboot", requireAdminKey, requireRole("admin"), temp.reboot);
 
 //student data
 router.get("/api/get_quiz", requireRole("student", "admin", "franchise"), quiz.get_quiz);
+router.get("/api/get_quiz_config", requireRole("admin", "franchise"), quiz.get_quiz_config);
+router.post("/api/update_quiz_config", requireRole("admin", "franchise"), quiz.update_quiz_config);
 router.get("/api/get_course", requireRole("student", "admin", "franchise"), quiz.get_course);
 router.get("/api/get_subject", requireRole("student", "admin", "franchise"), quiz.get_subject);
 router.get("/api/get_video", requireRole("student", "admin", "franchise"), quiz.get_video);

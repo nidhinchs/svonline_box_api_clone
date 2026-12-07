@@ -10,7 +10,102 @@ global.DELETE = "delete";
 exports.get_quiz = function (req, res) {
   const subject_id = parseInt(req.query.subject_id, 10);
   if (Number.isNaN(subject_id)) return res.status(400).json({ status: "error", code: "400", error: "Invalid subject_id" });
-  common.selectAll("select * from quiz where subject_id = ? order by rand() limit 20", [subject_id], function (callback) { res.json(callback); });
+
+  common.selectAll(
+    "select quiz_minutes, quiz_question_count from quiz_config where id = 1",
+    function (config) {
+      const row = config.result?.[0] || {};
+      const quizMinutes = Math.max(1, parseInt(row.quiz_minutes, 10) || 20);
+      const questionCount = Math.max(1, parseInt(row.quiz_question_count, 10) || 20);
+      common.selectAll(
+        "select * from quiz where subject_id = ? order by rand() limit ?",
+        [subject_id, questionCount],
+        function (callback) {
+          callback.quiz_minutes = quizMinutes;
+          callback.quiz_question_count = questionCount;
+          res.json(callback);
+        }
+      );
+    }
+  );
+};
+
+const QUIZ_CONFIG_MIN_MINUTES = 1;
+const QUIZ_CONFIG_MAX_MINUTES = 180;
+const QUIZ_CONFIG_MIN_QUESTIONS = 1;
+const QUIZ_CONFIG_MAX_QUESTIONS = 500;
+
+function parseQuizConfigBody(body) {
+  const minutes = Number(body?.quiz_minutes);
+  const questions = Number(body?.quiz_question_count);
+  if (
+    !Number.isInteger(minutes) ||
+    !Number.isInteger(questions) ||
+    minutes < QUIZ_CONFIG_MIN_MINUTES ||
+    minutes > QUIZ_CONFIG_MAX_MINUTES ||
+    questions < QUIZ_CONFIG_MIN_QUESTIONS ||
+    questions > QUIZ_CONFIG_MAX_QUESTIONS
+  ) {
+    return null;
+  }
+  return { minutes, questions };
+}
+
+exports.get_quiz_config = function (req, res) {
+  common.selectAll(
+    "select quiz_minutes, quiz_question_count from quiz_config where id = 1",
+    function (callback) {
+      if (callback.code !== "200" || !callback.result?.length) {
+        return res.json({
+          status: "success",
+          code: "200",
+          result: [{ quiz_minutes: 20, quiz_question_count: 20 }],
+        });
+      }
+      callback.result[0].quiz_minutes = Math.max(
+        QUIZ_CONFIG_MIN_MINUTES,
+        parseInt(callback.result[0].quiz_minutes, 10) || 20
+      );
+      callback.result[0].quiz_question_count = Math.max(
+        QUIZ_CONFIG_MIN_QUESTIONS,
+        parseInt(callback.result[0].quiz_question_count, 10) || 20
+      );
+      res.json(callback);
+    }
+  );
+};
+
+exports.update_quiz_config = function (req, res) {
+  const parsed = parseQuizConfigBody(req.body);
+  if (!parsed) {
+    return res.status(400).json({
+      status: "error",
+      code: "400",
+      error: `quiz_minutes must be ${QUIZ_CONFIG_MIN_MINUTES}-${QUIZ_CONFIG_MAX_MINUTES} and quiz_question_count must be ${QUIZ_CONFIG_MIN_QUESTIONS}-${QUIZ_CONFIG_MAX_QUESTIONS}`,
+    });
+  }
+
+  common.update(
+    {
+      quiz_minutes: parsed.minutes,
+      quiz_question_count: parsed.questions,
+      updated_at: getCurrentDateTime(),
+    },
+    "id",
+    1,
+    "quiz_config",
+    function (callback) {
+      if (callback.code !== "200") {
+        return res.json(callback);
+      }
+      common.selectAll(
+        "select quiz_minutes, quiz_question_count from quiz_config where id = 1",
+        function (result) {
+          res.json(result);
+        }
+      );
+    }
+  );
 };
 
 exports.get_all_quiz = function (req, res) {
