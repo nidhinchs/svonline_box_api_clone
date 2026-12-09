@@ -154,6 +154,20 @@ if (process.env.AUTO_SYNC_ON_STARTUP === "true") {
   });
 }
 
+// Upload local box data (attendance/progress/quiz/students) to central DB when connected.
+const BOX_DATA_UPLOAD_INTERVAL_MS = Number(process.env.BOX_DATA_UPLOAD_INTERVAL_MS || 15 * 60 * 1000);
+const BOX_DATA_UPLOAD_BOX_ID = Number(process.env.BOX_ID || process.env.BOX_DATA_UPLOAD_BOX_ID || 0);
+if (BOX_DATA_UPLOAD_BOX_ID > 0 && BOX_DATA_UPLOAD_INTERVAL_MS > 0) {
+  const boxUploader = require("./controllers/boxDataUpload");
+  setInterval(function () {
+    boxUploader.uploadLocalDataToServer(BOX_DATA_UPLOAD_BOX_ID, function (result) {
+      if (result && result.code !== "200") {
+        console.log("box data upload:", result.error || result.message || "failed");
+      }
+    });
+  }, BOX_DATA_UPLOAD_INTERVAL_MS);
+}
+
 // const cron = require("node-cron");
 // cron.schedule("*/15 * * * *", function () {
 //   // cron.schedule('* * * * *         *', functio0n() {

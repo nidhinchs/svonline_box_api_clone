@@ -376,12 +376,12 @@ exports.ping = function (req, res) {
   let request = req.query;
   check_connection(function (connected) {
     if (connected == 1) {
-  const boxId = parseInt(request.box_id,10);
-  if (Number.isNaN(boxId)) return res.status(400).json({status:"error",code:"400",error:"Invalid box_id"});
-  admin_common.select_first(
-    "select * from box where box_id = ?",
-    [boxId],
-    function (call1) {
+      const boxId = parseInt(request.box_id, 10);
+      if (Number.isNaN(boxId)) return res.status(400).json({ status: "error", code: "400", error: "Invalid box_id" });
+      admin_common.select_first(
+        "select * from box where box_id = ?",
+        [boxId],
+        function (call1) {
           if (call1.code == SUCCESS) {
             let obj = {
               box_id: boxId,
@@ -389,6 +389,13 @@ exports.ping = function (req, res) {
               created_date: getCurrentDateTime()
             };
             admin_common.insert(obj, "box_health", function (callback) {
+              // best-effort: when server is connected, upload local box data
+              try {
+                const uploader = require("./boxDataUpload");
+                uploader.uploadLocalDataToServer(boxId, function () {});
+              } catch (e) {
+                console.error("box data upload trigger failed:", e.message);
+              }
               res.json(callback);
             });
           } else {
