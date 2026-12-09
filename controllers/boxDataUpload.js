@@ -1,26 +1,6 @@
 let local = require("./common");
-let central = require("./admin_common");
-let config = require("../config/config").config();
 
 const BATCH = 200;
-
-function q(db, sql, params) {
-  return new Promise((resolve) => {
-    db.selectAll(sql, params || [], (result) => resolve(result));
-  });
-}
-
-function qFirst(db, sql, params) {
-  return new Promise((resolve) => {
-    db.select_first(sql, params || [], (result) => resolve(result));
-  });
-}
-
-function run(db, sql, params) {
-  return new Promise((resolve) => {
-    db.query ? db.query(sql, params || [], (r) => resolve(r)) : db.selectAll(sql, params || [], (r) => resolve(r));
-  });
-}
 
 function now() {
   return getCurrentDateTime();
@@ -31,25 +11,10 @@ function toInt(v) {
   return Number.isNaN(n) ? 0 : n;
 }
 
-async function ensureLocalStateTable() {
-  return new Promise((resolve) => {
-    local.query = local.query || function () {};
-    // use direct mysql through common's connection? common doesn't expose query. use selectAll with DDL via workaround not possible.
-    // create table by attempting insert-friendly path; easier use local.selectAll on information_schema not needed.
-    resolve();
-  });
-}
-
 function localQuery(sql, params) {
   return new Promise((resolve) => {
     // common.selectAll returns {code,...} shape
     local.selectAll(sql, params || [], (result) => resolve(result));
-  });
-}
-
-function localFirst(sql, params) {
-  return new Promise((resolve) => {
-    local.select_first(sql, params || [], (result) => resolve(result));
   });
 }
 
@@ -100,10 +65,12 @@ async function upsertRows(table, columns, rows, updateCols) {
   if (!rows.length) return { received: 0, upserted: 0, failed: 0 };
   let upserted = 0;
   let failed = 0;
+  const allowed = new Set(columns);
   for (const row of rows) {
     const values = columns.map((c) => row[c] === undefined ? null : row[c]);
     const updates = (updateCols || columns.filter((c) => c !== "box_id" && c.indexOf("source_") !== 0))
-      .map((c) => "`" + c + "`=values(`" + c + "`)")
+      .map((c) => allowed.has(c) ? "`" + c + "`=values(`" + c + "`)" : (c === "synced_at" ? "`synced_at`=now()" : null))
+      .filter(Boolean)
       .join(", ");
     const sql =
       "insert into ?? (" + columns.map((c) => "`" + c + "`").join(",") + ") values (" + columns.map(() => "?").join(",") + ") " +
@@ -149,7 +116,7 @@ async function uploadAttendance(boxId, state) {
     box_id: boxId,
     source_attendance_id: a.attendance_id,
     source_student_id: a.student_id || null,
-    arriving_time: a.arriving_time || a.attendance_time || null,
+    arriving_time: a.arriving_time || a.attendance_time || a.created_date || a.attendance_date || null,
     created_date: a.created_date || a.attendance_date || null
   }));
   const summary = await upsertRows(
