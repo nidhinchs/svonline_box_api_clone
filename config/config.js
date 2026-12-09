@@ -49,6 +49,7 @@ exports.config = function () {
     base_path: process.env.BASE_PATH || fileCfg.base_path || "/",
     trust_proxy: boolEnv("TRUST_PROXY", false),
     cors_origins: (process.env.CORS_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean),
+    cors_allow_localhost_any_port: boolEnv("CORS_ALLOW_LOCALHOST_ANY_PORT", false),
     admin_api_key: process.env.ADMIN_API_KEY || "",
     dangerous_endpoints_enabled: boolEnv("DANGEROUS_ENDPOINTS_ENABLED", false),
     download_allowed_hosts: (process.env.DOWNLOAD_ALLOWED_HOSTS || "kashtomiseswsaumilconxole.com").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),

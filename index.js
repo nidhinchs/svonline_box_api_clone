@@ -28,11 +28,15 @@ app.disable("x-powered-by");
 if (config.trust_proxy) app.set("trust proxy", 1);
 
 const allowedOrigins = Array.isArray(config.cors_origins) ? config.cors_origins : [];
+const localOriginPattern = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 app.use(
   cors({
     origin: function (origin, callback) {
       if (!origin || allowedOrigins.length === 0) return callback(null, false);
       if (allowedOrigins.includes(origin)) return callback(null, true);
+      if (config.cors_allow_localhost_any_port && localOriginPattern.test(origin)) {
+        return callback(null, true);
+      }
       return callback(new Error("CORS origin not allowed"));
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
