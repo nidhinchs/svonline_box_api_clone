@@ -392,7 +392,7 @@ exports.ping = function (req, res) {
               // best-effort: when server is connected, upload local box data
               try {
                 const uploader = require("./boxDataUpload");
-                uploader.uploadLocalDataToServer(boxId, function () {});
+                uploader.uploadLocalDataToServer(process.env.BOX_DEVICE_ID || boxId, function () {});
               } catch (e) {
                 console.error("box data upload trigger failed:", e.message);
               }

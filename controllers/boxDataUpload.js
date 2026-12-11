@@ -28,11 +28,11 @@ function centralQuery(sql, params) {
   });
 }
 
-async function getState(boxId) {
-  const r = await centralQuery("select * from box_data_sync_state where box_id = ? limit 1", [boxId]);
+async function getState(deviceId) {
+  const r = await centralQuery("select * from box_data_sync_state where device_id = ? limit 1", [deviceId]);
   if (r.code === "200" && r.result && r.result.length) return r.result[0];
   return {
-    box_id: boxId,
+    device_id: deviceId,
     last_student_id: 0,
     last_attendance_id: 0,
     last_progress_id: 0,
@@ -41,14 +41,14 @@ async function getState(boxId) {
   };
 }
 
-async function saveState(boxId, patch) {
-  const state = Object.assign({ box_id: boxId }, patch);
+async function saveState(deviceId, patch) {
+  const state = Object.assign({ device_id: deviceId }, patch);
   await centralQuery(
-    "insert into box_data_sync_state (box_id,last_student_id,last_attendance_id,last_progress_id,last_result_id,last_result_detail_id,last_upload_at,last_status,last_error) " +
+    "insert into box_data_sync_state (device_id,last_student_id,last_attendance_id,last_progress_id,last_result_id,last_result_detail_id,last_upload_at,last_status,last_error) " +
       "values (?,?,?,?,?,?,?,?,?) " +
       "on duplicate key update last_student_id=values(last_student_id), last_attendance_id=values(last_attendance_id), last_progress_id=values(last_progress_id), last_result_id=values(last_result_id), last_result_detail_id=values(last_result_detail_id), last_upload_at=values(last_upload_at), last_status=values(last_status), last_error=values(last_error)",
     [
-      boxId,
+      deviceId,
       toInt(state.last_student_id),
       toInt(state.last_attendance_id),
       toInt(state.last_progress_id),
@@ -68,7 +68,7 @@ async function upsertRows(table, columns, rows, updateCols) {
   const allowed = new Set(columns);
   for (const row of rows) {
     const values = columns.map((c) => row[c] === undefined ? null : row[c]);
-    const updates = (updateCols || columns.filter((c) => c !== "box_id" && c.indexOf("source_") !== 0))
+    const updates = (updateCols || columns.filter((c) => c !== "device_id" && c.indexOf("source_") !== 0))
       .map((c) => allowed.has(c) ? "`" + c + "`=values(`" + c + "`)" : (c === "synced_at" ? "`synced_at`=now()" : null))
       .filter(Boolean)
       .join(", ");
@@ -81,11 +81,11 @@ async function upsertRows(table, columns, rows, updateCols) {
   return { received: rows.length, upserted, failed };
 }
 
-async function uploadStudents(boxId, state) {
+async function uploadStudents(deviceId, state) {
   const r = await localQuery("select * from student where student_id > ? order by student_id asc limit ?", [toInt(state.last_student_id), BATCH]);
   if (r.code !== "200" || !r.result || !r.result.length) return { count: 0, last: toInt(state.last_student_id) };
   const rows = r.result.map((s) => ({
-    box_id: boxId,
+    device_id: deviceId,
     source_student_id: s.student_id,
     student_name: s.student_name || null,
     student_phone: s.student_phone || null,
@@ -101,7 +101,7 @@ async function uploadStudents(boxId, state) {
   }));
   const summary = await upsertRows(
     "box_student_snapshot",
-    ["box_id","source_student_id","student_name","student_phone","student_email","student_address","student_username","start_date","end_date","is_active","is_delete","created_date","modified_date"],
+    ["device_id","source_student_id","student_name","student_phone","student_email","student_address","student_username","start_date","end_date","is_active","is_delete","created_date","modified_date"],
     rows,
     ["student_name","student_phone","student_email","student_address","student_username","start_date","end_date","is_active","is_delete","created_date","modified_date","synced_at"]
   );
@@ -109,11 +109,11 @@ async function uploadStudents(boxId, state) {
   return { count: rows.length, last, summary };
 }
 
-async function uploadAttendance(boxId, state) {
+async function uploadAttendance(deviceId, state) {
   const r = await localQuery("select * from student_attendance where attendance_id > ? order by attendance_id asc limit ?", [toInt(state.last_attendance_id), BATCH]);
   if (r.code !== "200" || !r.result || !r.result.length) return { count: 0, last: toInt(state.last_attendance_id) };
   const rows = r.result.map((a) => ({
-    box_id: boxId,
+    device_id: deviceId,
     source_attendance_id: a.attendance_id,
     source_student_id: a.student_id || null,
     arriving_time: a.arriving_time || a.attendance_time || a.created_date || a.attendance_date || null,
@@ -121,18 +121,18 @@ async function uploadAttendance(boxId, state) {
   }));
   const summary = await upsertRows(
     "box_student_attendance",
-    ["box_id","source_attendance_id","source_student_id","arriving_time","created_date"],
+    ["device_id","source_attendance_id","source_student_id","arriving_time","created_date"],
     rows,
     ["source_student_id","arriving_time","created_date","synced_at"]
   );
   return { count: rows.length, last: toInt(r.result[r.result.length - 1].attendance_id), summary };
 }
 
-async function uploadProgress(boxId, state) {
+async function uploadProgress(deviceId, state) {
   const r = await localQuery("select * from student_progress where progress_id > ? order by progress_id asc limit ?", [toInt(state.last_progress_id), BATCH]);
   if (r.code !== "200" || !r.result || !r.result.length) return { count: 0, last: toInt(state.last_progress_id) };
   const rows = r.result.map((p) => ({
-    box_id: boxId,
+    device_id: deviceId,
     source_progress_id: p.progress_id,
     source_student_id: p.student_id || null,
     subject_id: p.subject_id || null,
@@ -143,18 +143,18 @@ async function uploadProgress(boxId, state) {
   }));
   const summary = await upsertRows(
     "box_student_progress",
-    ["box_id","source_progress_id","source_student_id","subject_id","type","type_id","progress","created_date"],
+    ["device_id","source_progress_id","source_student_id","subject_id","type","type_id","progress","created_date"],
     rows,
     ["source_student_id","subject_id","type","type_id","progress","created_date","synced_at"]
   );
   return { count: rows.length, last: toInt(r.result[r.result.length - 1].progress_id), summary };
 }
 
-async function uploadResults(boxId, state) {
+async function uploadResults(deviceId, state) {
   const r = await localQuery("select * from quiz_result where result_id > ? order by result_id asc limit ?", [toInt(state.last_result_id), BATCH]);
   if (r.code !== "200" || !r.result || !r.result.length) return { count: 0, last: toInt(state.last_result_id) };
   const rows = r.result.map((x) => ({
-    box_id: boxId,
+    device_id: deviceId,
     source_result_id: x.result_id,
     source_student_id: x.student_id || null,
     subject_id: x.subject_id || null,
@@ -166,18 +166,18 @@ async function uploadResults(boxId, state) {
   }));
   const summary = await upsertRows(
     "box_quiz_result",
-    ["box_id","source_result_id","source_student_id","subject_id","total_score","obtained_score","total_time","time_to_complete","created_date"],
+    ["device_id","source_result_id","source_student_id","subject_id","total_score","obtained_score","total_time","time_to_complete","created_date"],
     rows,
     ["source_student_id","subject_id","total_score","obtained_score","total_time","time_to_complete","created_date","synced_at"]
   );
   return { count: rows.length, last: toInt(r.result[r.result.length - 1].result_id), summary };
 }
 
-async function uploadResultDetails(boxId, state) {
+async function uploadResultDetails(deviceId, state) {
   const r = await localQuery("select * from quiz_result_detail where detail_id > ? order by detail_id asc limit ?", [toInt(state.last_result_detail_id), BATCH]);
   if (r.code !== "200" || !r.result || !r.result.length) return { count: 0, last: toInt(state.last_result_detail_id) };
   const rows = r.result.map((d) => ({
-    box_id: boxId,
+    device_id: deviceId,
     source_detail_id: d.detail_id,
     source_result_id: d.result_id || null,
     quiz_id: d.quiz_id || null,
@@ -187,7 +187,7 @@ async function uploadResultDetails(boxId, state) {
   }));
   const summary = await upsertRows(
     "box_quiz_result_detail",
-    ["box_id","source_detail_id","source_result_id","quiz_id","selected_answer","right_answer","created_date"],
+    ["device_id","source_detail_id","source_result_id","quiz_id","selected_answer","right_answer","created_date"],
     rows,
     ["source_result_id","quiz_id","selected_answer","right_answer","created_date","synced_at"]
   );
@@ -196,10 +196,18 @@ async function uploadResultDetails(boxId, state) {
 
 let uploadInFlight = false;
 
-exports.uploadLocalDataToServer = async function (boxId, callback) {
+function resolveDeviceId(value) {
+  const raw = value === undefined || value === null || value === "" ? process.env.BOX_DEVICE_ID : value;
+  if (raw === undefined || raw === null || typeof raw === "object") return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  return text.slice(0, 150);
+}
+
+exports.uploadLocalDataToServer = async function (deviceId, callback) {
   const cb = typeof callback === "function" ? callback : function () {};
-  const id = toInt(boxId);
-  if (!id) return cb({ status: "fail", code: "400", error: "Invalid box_id" });
+  const id = resolveDeviceId(deviceId);
+  if (!id) return cb({ status: "fail", code: "400", error: "Invalid device_id" });
   if (uploadInFlight) return cb({ status: "success", code: "200", message: "Upload already in progress" });
   uploadInFlight = true;
   try {
@@ -226,7 +234,7 @@ exports.uploadLocalDataToServer = async function (boxId, callback) {
       status: "success",
       code: "200",
       result: {
-        box_id: id,
+        device_id: id,
         students: students.summary || { received: 0 },
         attendance: attendance.summary || { received: 0 },
         progress: progress.summary || { received: 0 },

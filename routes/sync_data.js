@@ -20,7 +20,8 @@ router.get("/_health", (req, res) => {
 router.get("/api/check_connection", requireAdminKey, syncData.check_connection);
 router.get("/api/download", requireAdminKey, download.download);
 router.get("/api/upload_box_data_to_server", requireAdminKey, function (req, res) {
-  boxDataUpload.uploadLocalDataToServer(req.query.box_id, function (result) {
+  const deviceId = req.query.device_id || req.query.box_id;
+  boxDataUpload.uploadLocalDataToServer(deviceId, function (result) {
     res.json(result);
   });
 });
