@@ -14,7 +14,10 @@ const notes_table = "note";
 const quiz_table = "quiz";
 
 const filename = "course_data.sql";
-const temp = require("./temperature");
+const { createJobStore } = require("../services/jobStore");
+const { scheduleAfterResponse } = require("../services/jobScheduler");
+
+const jobStore = createJobStore(require("../config/db"));
 
 let video_urls = [];
 let note_urls = [];
@@ -27,54 +30,122 @@ let video_url = "get_video_by_subject_id?subject_id=";
 let note_url = "get_note_by_subject_id?subject_id=";
 let quiz_url = "get_quiz_by_subject_id?subject_id=";
 
-const { v4: uuidv4 } = require("uuid");
+function getWorker() {
+  return require("./boxJobWorker").getWorker();
+}
 
-exports.download_old_course = function (req, res) {
-  box_common.selectAll(
-    "select * from course_update_log where status = ?", [0],
-    function (call2) {
-      if (call2.code == 200) {
-        temp.disable_access_point1(req, res);
-      } else {
-        res.json({
-          code: "400",
-          status: "error",
-          error: "No courses are remaining to download."
-        });
-      }
+function scheduleKick(res) {
+  scheduleAfterResponse(res, function () {
+    getWorker().kick().catch(function (error) {
+      console.error("[box-job] kick failed:", error.code || "", error.message);
+    });
+  });
+}
+
+exports.download_old_course = async function (req, res) {
+  try {
+    let active = await jobStore.getActiveJob();
+    if (!active) {
+      return res.status(400).json({
+        code: "400",
+        status: "error",
+        error: "No courses are remaining to download."
+      });
     }
-  );
+
+    if (active.state !== "queued") {
+      const staleMs = Number(process.env.BOX_JOB_STALE_MS || 10 * 60 * 1000);
+      const requeued = await jobStore.requeueStaleJob(active.update_id, staleMs);
+      if (requeued) active = requeued;
+    }
+
+    res.json({
+      code: "200",
+      status: "success",
+      job_id: active.job_id,
+      request_id: active.request_id,
+      state: active.state,
+      result: {
+        job_id: active.job_id,
+        request_id: active.request_id,
+        course_id: active.course_id,
+        state: active.state,
+        bytes_done: active.bytes_done,
+        bytes_total: active.bytes_total,
+        attempts: active.attempts,
+        last_error: active.last_error
+      }
+    });
+    scheduleKick(res);
+  } catch (error) {
+    console.error("download_old_course failed:", error.code || error.message);
+    res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
+  }
 };
 
-exports.download_course_with_course_id = function (req, res) {
-  let id = req.query.course_id;
+exports.download_course_with_course_id = async function (req, res) {
+  const courseId = Number(req.query.course_id);
+  const requestId =
+    (req.query && req.query.request_id) ||
+    (req.body && req.body.request_id) ||
+    null;
 
-  box_common.selectAll(
-    "select * from course_update_log where status = ?", [0],
-    function (call2) {
-      if (call2.code == 200) {
-        res.json({
-          code: "600",
-          status: "error",
-          error:
-            "There is one course downloading Request is pending. first complete it."
-        });
-      } else {
-        let item = {
-          course_id: id
-        };
+  try {
+    const result = await jobStore.enqueueJob({
+      course_id: courseId,
+      request_id: requestId
+    });
 
-        box_common.insert(item, "course_update_log", function (call1) {
-          if (call1.code == 200) {
-            temp.disable_access_point1(req, res);
-            // res.json(call1);
-          } else {
-            res.json(call1);
-          }
-        });
-      }
+    if (result.blocked) {
+      return res.json({
+        code: "600",
+        status: "error",
+        error:
+          "There is one course downloading Request is pending. first complete it.",
+        job_id: result.job.job_id,
+        state: result.job.state,
+        result: {
+          job_id: result.job.job_id,
+          request_id: result.job.request_id,
+          course_id: result.job.course_id,
+          state: result.job.state,
+          bytes_done: result.job.bytes_done,
+          bytes_total: result.job.bytes_total,
+          attempts: result.job.attempts,
+          last_error: result.job.last_error
+        }
+      });
     }
-  );
+
+    res.json({
+      code: "200",
+      status: "success",
+      job_id: result.job.job_id,
+      request_id: result.job.request_id,
+      state: result.job.state,
+      result: {
+        job_id: result.job.job_id,
+        request_id: result.job.request_id,
+        course_id: result.job.course_id,
+        state: result.job.state,
+        bytes_done: result.job.bytes_done,
+        bytes_total: result.job.bytes_total,
+        attempts: result.job.attempts,
+        last_error: result.job.last_error
+      }
+    });
+    scheduleKick(res);
+  } catch (error) {
+    if (error.code === "INVALID_COURSE_ID") {
+      return res.status(400).json({
+        code: "400",
+        status: "error",
+        error: "A valid course_id is required."
+      });
+    }
+    console.error("download_course_with_course_id failed:", error.code || error.message);
+    res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
+  }
 };
 
 // exports.get_courses = function (req, res) {
@@ -85,66 +156,58 @@ exports.download_course_with_course_id = function (req, res) {
 //   });
 // };
 
-exports.add_course_to_box_from_server = function (callback) {
-  // let item = req.query;
+exports.add_course_to_box_from_server = function (req, res) {
+  // Legacy boot callers passed a callback. Keep that shape working while the
+  // worker owns the actual job.
+  if (typeof req === "function") {
+    const callback = req;
+    getWorker()
+      .kick()
+      .then(function (jobs) {
+        callback({ code: "200", status: "success", jobs: jobs || [] });
+      })
+      .catch(function (error) {
+        callback({ code: "400", status: "error", error: error.message });
+      });
+    return;
+  }
+
+  res.json({ code: "200", status: "success" });
+  scheduleKick(res);
+};
+
+exports.runCourseCopy = function (job, callback) {
+  let finished = false;
+  function finish(result) {
+    if (finished) return;
+    finished = true;
+    callback(result);
+  }
 
   video_urls = [];
   note_urls = [];
-  update_id = 0;
+  update_id = job.update_id;
 
-  box_common.select_first(
-    "select * from course_update_log where status = ? order by created_date desc", [0],
-    function (call1) {
-      if (call1.code == 200) {
-        const courseId = call1.result.course_id;
-        update_id = call1.result.update_id;
+  getCoursesInsertQuery(job.course_id, function (call4) {
+    if (!call4 || call4.code != 200) return finish(call4 || { code: "400", status: "error", error: "Course fetch failed" });
 
-        console.log(update_id);
-
-        if (courseId != undefined) {
-          let query = "";
-          const sqlStream = fs.createWriteStream(filename);
-
-          getCoursesInsertQuery(courseId, function (call4) {
-            if (call4.code == 200) {
-              query += call4.result + "\n";
-              // sqlStream.write(call1.result + "\n");
-
-              getSubjectsInsertQuery(courseId, function (call2) {
-                if (call2.code == 200) {
-                  query += call2.result;
-                  fs.writeFileSync(filename, query);
-                  readFileAndAddToBox(function (call3) {
-                    // callback(call3);
-                  });
-                } else {
-                  fs.writeFileSync(filename, query);
-                  readFileAndAddToBox(function (call3) {
-                    // callback(call3);
-                  });
-                }
-              });
-            } else {
-              // callback(call4);
-            }
-          });
-        } else {
-          console.log({
-            code: "400",
-            error: "Please give me course Id.",
-            status: "error"
-          });
-          // callback({
-          //   code: "400",
-          //   error: "Please give me course Id.",
-          //   status: "error"
-          // });
-        }
-      } else {
-        // callback(call1);
+    getSubjectsInsertQuery(job.course_id, function (call2) {
+      if (!call2 || call2.code != 200) {
+        return finish(call2 || { code: "400", status: "error", error: "Subject fetch failed" });
       }
-    }
-  );
+
+      const query = (call4.result || "") + "\n" + (call2.result || "");
+      try {
+        fs.writeFileSync(filename, query);
+      } catch (error) {
+        return finish({ code: "400", status: "error", error: error.message });
+      }
+
+      readFileAndAddToBox(function (call3) {
+        finish(call3 || { code: "200", status: "success" });
+      });
+    });
+  });
 };
 
 // exports.add_course_to_box_from_server = function (req, res) {
@@ -612,13 +675,7 @@ function update_log_status(callback) {
     update_id,
     "course_update_log",
     function (call1) {
-      if (call1.code == 200) {
-        temp.enable_access_point(function (call2) {
-          callback(call2);
-        });
-      } else {
-        callback(call1);
-      }
+      callback(call1);
     }
   );
 }

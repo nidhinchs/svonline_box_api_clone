@@ -204,11 +204,54 @@ function resolveDeviceId(value) {
   return text.slice(0, 150);
 }
 
-exports.uploadLocalDataToServer = async function (deviceId, callback) {
+function defaultUploadDeps() {
+  const { createJobStore } = require("../services/jobStore");
+  const { createModeController } = require("../services/modeController");
+  return {
+    jobStore: createJobStore(require("../config/db")),
+    modeController: createModeController(),
+    logger: console
+  };
+}
+
+async function shouldSkipUpload(deps) {
+  const logger = (deps && deps.logger) || console;
+  try {
+    const active = deps && deps.jobStore ? await deps.jobStore.getActiveJob() : null;
+    if (active) return { skip: true, reason: "active_job", state: active.state || null };
+  } catch (error) {
+    logger.error("upload guard: active job check failed:", error.message);
+  }
+  try {
+    const status = deps && deps.modeController ? await deps.modeController.status() : { mode: "internet" };
+    if (!status || status.mode !== "internet") {
+      return { skip: true, reason: "mode_not_internet", mode: (status && status.mode) || "unknown" };
+    }
+  } catch (error) {
+    logger.error("upload guard: mode check failed:", error.message);
+    return { skip: true, reason: "mode_unknown" };
+  }
+  return { skip: false };
+}
+
+exports.shouldSkipUpload = shouldSkipUpload;
+
+exports.uploadLocalDataToServer = async function (deviceId, callback, deps) {
   const cb = typeof callback === "function" ? callback : function () {};
   const id = resolveDeviceId(deviceId);
   if (!id) return cb({ status: "fail", code: "400", error: "Invalid device_id" });
   if (uploadInFlight) return cb({ status: "success", code: "200", message: "Upload already in progress" });
+  const guard = await shouldSkipUpload(deps || defaultUploadDeps());
+  if (guard.skip) {
+    return cb({
+      status: "success",
+      code: "200",
+      skipped: true,
+      reason: guard.reason,
+      mode: guard.mode || null,
+      state: guard.state || null
+    });
+  }
   uploadInFlight = true;
   try {
     const state = await getState(id);

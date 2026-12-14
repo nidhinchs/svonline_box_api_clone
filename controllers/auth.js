@@ -7,6 +7,7 @@ const PUBLIC_PATHS = new Set([
   "/_health",
   "/api/ping",
   "/api/login",
+  "/api/switch_device",
   "/api/f_login",
   "/api/admin_login",
   "/api/change_pwd",
@@ -88,6 +89,40 @@ function authMiddleware(req, res, next) {
   const token = getToken(req);
   const decoded = token ? verifyToken(token) : null;
   if (decoded) {
+    // Enforce single active device for students: token must match current bound device.
+    if (config.auth_required && decoded.role === "student") {
+      const deviceId = decoded.device_id;
+      if (!deviceId) {
+        logSecurityEvent(req, "auth_device_missing");
+        return res.status(401).json({ status: "error", code: "401", error_code: "DEVICE_SESSION_INVALID", error: "Session expired. Please login again." });
+      }
+      let common;
+      try { common = require("./common"); } catch (_e) { common = null; }
+      if (common && typeof common.select_first === "function") {
+        return common.select_first(
+          "select unique_id from student where student_id = ?",
+          [decoded.id],
+          function (row) {
+            if (row.code == 200) {
+              const current = row.result && row.result.unique_id;
+              if (!current || String(current) !== String(deviceId)) {
+                logSecurityEvent(req, "auth_device_revoked");
+                return res.status(401).json({ status: "error", code: "401", error_code: "DEVICE_SESSION_REVOKED", error: "Your account was signed in on another device. Please login again." });
+              }
+              req.user = decoded;
+              logSecurityEvent(req, "auth_ok");
+              return next();
+            }
+            // Student not found / DB empty -> treat as invalid session
+            logSecurityEvent(req, "auth_device_invalid");
+            return res.status(401).json({ status: "error", code: "401", error_code: "DEVICE_SESSION_INVALID", error: "Session expired. Please login again." });
+          }
+        );
+      }
+      // If we cannot verify device binding, fail closed for student tokens.
+      logSecurityEvent(req, "auth_device_check_unavailable");
+      return res.status(401).json({ status: "error", code: "401", error_code: "DEVICE_SESSION_INVALID", error: "Session expired. Please login again." });
+    }
     req.user = decoded;
     logSecurityEvent(req, "auth_ok");
     return next();

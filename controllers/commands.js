@@ -1,6 +1,6 @@
 const fs = require("fs");
 const wpaConfigPath = "/etc/wpa_supplicant/wpa_supplicant.conf";
-const { exec } = require("child_process");
+const childProcess = require("child_process");
 
 const temp = require("../controllers/temperature");
 
@@ -15,7 +15,7 @@ exports.add_wifi_cred = function (req, res) {
     return res.status(400).json({ code: "400", status: "error", error: "Invalid WiFi credentials" });
   }
 
-  exec(`sudo chmod 644 ${wpaConfigPath}`, (error) => {
+  childProcess.exec(`sudo chmod 644 ${wpaConfigPath}`, (error) => {
     if (error) {
       console.error("Error giving write permissions to the file");
       return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
@@ -54,7 +54,7 @@ network={
 };
 
 exports.shut_down = function (_req, res) {
-  exec("sudo shutdown -r now", (err) => {
+  childProcess.exec("sudo shutdown -h now", (err) => {
     if (err) {
       console.error("exec error");
       return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
@@ -64,41 +64,11 @@ exports.shut_down = function (_req, res) {
 };
 
 exports.reboot = function (_req, res) {
-  // exec(`sudo reboot`, (err, stdout, stderr) => {
-  //   if (err) {
-  //     console.error(`exec error: ${err}`);
-  //     return;
-  //   }
-  //   console.log(`stdout: ${stdout}`);
-  //   console.log(`stderr: ${stderr}`);
-  //   res.json({ code: "200", status: "success" });
-  // });
-
-  const { spawn } = require("child_process");
-
-  // Replace 'pythonScript.py' with the path to your Python script
-  const pythonScriptPath = "../Public/Networks/connect.py";
-
-  // Run the Python script
-  const pythonProcess = spawn("python", [pythonScriptPath]);
-
-  // Handle the output of the Python script (stdout and stderr)
-  pythonProcess.stdout.on("data", (data) => {
-    console.log(`Python stdout: ${data}`);
-    res.json({
-      code: "200",
-      status: "success",
-      result: `Python stdout: ${data}`
-    });
-  });
-
-  pythonProcess.stderr.on("data", () => {
-    console.error("Python stderr");
-    if (!res.headersSent) res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
-  });
-
-  // Handle the exit of the Python script
-  pythonProcess.on("close", (code) => {
-    console.log(`Python script exited with code ${code}`);
+  childProcess.exec("sudo reboot", (err) => {
+    if (err) {
+      console.error("exec error");
+      return res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
+    }
+    res.json({ code: "200", status: "success" });
   });
 };

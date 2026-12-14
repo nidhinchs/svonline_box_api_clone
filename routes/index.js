@@ -45,7 +45,6 @@ router.get("/api/update_database_data", requireAdminKey, requireRole("admin"), i
 router.get("/api/copy_file", requireAdminKey, requireRole("admin"), copyFile.copy_file);
 router.post("/api/upload_video", requireAdminKey, requireRole("admin"), video.upload_video);
 // router.get("/api/get_temperature", temp.get_temperatuverifyre);
-router.get("/api/reboot", requireAdminKey, requireRole("admin"), temp.reboot);
 // router.post('/upload',video.upload_file);
 
 //student data
@@ -65,6 +64,7 @@ router.get("/api/get_result_detail", requireRole("student", "admin"), quiz.get_r
 
 router.get("/api/login", loginRateLimit, student.login);
 router.post("/api/login", loginRateLimit, student.login);
+router.post("/api/switch_device", loginRateLimit, student.switch_device);
 router.get("/api/check_device_for_reset_pwd", loginRateLimit, student.check_device_for_reset_pwd);
 router.get("/api/f_check_device_for_reset_pwd", loginRateLimit, student.f_check_device_for_reset_pwd);
 router.get("/api/change_pwd", loginRateLimit, student.change_pwd);

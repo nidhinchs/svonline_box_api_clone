@@ -109,13 +109,27 @@ INSERT INTO `course` (`course_id`, `course_name`, `course_desc`, `is_delete`, `i
 --
 
 CREATE TABLE `course_update_log` (
-  `update_id` int NOT NULL,
+  `update_id` int NOT NULL AUTO_INCREMENT,
+  `job_id` varchar(36) DEFAULT NULL,
+  `request_id` varchar(64) DEFAULT NULL,
   `course_id` int NOT NULL,
   `status` int NOT NULL DEFAULT '0',
+  `state` varchar(32) NOT NULL DEFAULT 'queued',
+  `bytes_done` bigint NOT NULL DEFAULT '0',
+  `bytes_total` bigint NOT NULL DEFAULT '0',
+  `attempts` int NOT NULL DEFAULT '0',
+  `last_error` varchar(1000) DEFAULT NULL,
+  `started_at` datetime DEFAULT NULL,
+  `finished_at` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `error` varchar(255) DEFAULT NULL,
   `created_by` int DEFAULT NULL,
   `created_date` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `ip_address` int DEFAULT NULL
+  `ip_address` int DEFAULT NULL,
+  PRIMARY KEY (`update_id`),
+  UNIQUE KEY `uk_course_update_job_id` (`job_id`),
+  UNIQUE KEY `uk_course_update_request_id` (`request_id`),
+  KEY `idx_course_update_state_created` (`state`,`created_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 --

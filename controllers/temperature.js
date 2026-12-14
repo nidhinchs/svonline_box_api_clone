@@ -46,61 +46,30 @@ exports.reboot = function (_req, res) {
   });
 };
 
-exports.disable_access_point1 = function (req, res) {
-  const { spawn } = require("child_process");
+exports.disable_access_point1 = async function (_req, res) {
+  const { createModeController } = require("../services/modeController");
 
-  // Replace 'pythonScript.py' with the path to your Python script
-  const pythonScriptPath = "../Public/Networks/connect.py";
-
-  // Run the Python script
-  const pythonProcess = spawn("python", [pythonScriptPath]);
-
-  // Handle the output of the Python script (stdout and stderr)
-  pythonProcess.stdout.on("data", (data) => {
-    console.log(`Python stdout: ${data}`);
-    res.json({
-      code: "200",
-      status: "success",
-      result: `Python stdout: ${data}`
-    });
-  });
-
-  pythonProcess.stderr.on("data", (data) => {
-    console.error("Python stderr");
-    if (!res.headersSent) res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
-  });
-
-  // Handle the exit of the Python script
-  pythonProcess.on("close", (code) => {
-    console.log(`Python script exited with code ${code}`);
-  });
+  try {
+    await createModeController().toInternet();
+    res.json({ code: "200", status: "success" });
+  } catch (error) {
+    console.error("switch to internet failed:", error.code || error.message);
+    if (!res.headersSent) {
+      res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
+    }
+  }
 };
 
-exports.enable_access_point = function (req, res) {
-  const { spawn } = require("child_process");
+exports.enable_access_point = async function (_req, res) {
+  const { createModeController } = require("../services/modeController");
 
-  // Replace 'pythonScript.py' with the path to your Python script
-  const pythonScriptPath = "../Public/Networks/access.py";
-
-  // Run the Python script
-  const pythonProcess = spawn("python", [pythonScriptPath]);
-
-  // Handle the output of the Python script (stdout and stderr)
-  pythonProcess.stdout.on("data", (data) => {
-    console.log(`Python stdout: ${data}`);
-    // res.json({
-    //   code: "200",
-    //   status: "success",
-    //   result: `Python stdout: ${data}`
-    // });
-  });
-
-  pythonProcess.stderr.on("data", () => {
-    console.error("Python stderr");
-  });
-
-  // Handle the exit of the Python script
-  pythonProcess.on("close", (code) => {
-    console.log(`Python script exited with code ${code}`);
-  });
+  try {
+    await createModeController().toHotspot();
+    res.json({ code: "200", status: "success" });
+  } catch (error) {
+    console.error("switch to hotspot failed:", error.code || error.message);
+    if (!res.headersSent) {
+      res.status(500).json({ code: "500", status: "error", error: "Operation failed" });
+    }
+  }
 };

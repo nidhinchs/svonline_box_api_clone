@@ -150,12 +150,35 @@ if (tlsAvailable && !tlsExplicitlyDisabled) {
   console.log("HTTPS disabled; using HTTP");
 }
 
-if (process.env.AUTO_SYNC_ON_STARTUP === "true") {
-  console.log("Startup auto-sync enabled");
-  const b = require("./controllers/add_data_to_box");
-  b.add_course_to_box_from_server(function (callback) {
-    console.log(callback);
-  });
+const BOOT_JOB_KICK_DELAY_MS = Number(process.env.BOX_BOOT_JOB_KICK_DELAY_MS || 15000);
+async function bootJobKick() {
+  const worker = require("./controllers/boxJobWorker");
+  const maxAttempts = Number(process.env.BOX_BOOT_JOB_KICK_ATTEMPTS || 3);
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await worker.getWorker().recoverStale(Number(process.env.BOX_JOB_STALE_MS || 10 * 60 * 1000));
+      const jobs = await worker.kick();
+      if (jobs && jobs.length) console.log(`Boot job worker processed ${jobs.length} job(s)`);
+      return;
+    } catch (error) {
+      console.error(`Boot job kick attempt ${attempt} failed:`, error.code || "", error.message);
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
+      }
+    }
+  }
+}
+
+if (process.env.SVONLINE_BOOT_JOB_KICK !== "false") {
+  const timer = setTimeout(bootJobKick, BOOT_JOB_KICK_DELAY_MS);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+try {
+  const { createModeController, installHotspotRestoreOnSignal } = require("./services/modeController");
+  installHotspotRestoreOnSignal(createModeController(), console);
+} catch (error) {
+  console.error("Hotspot restore signal handler install failed:", error.message);
 }
 
 // Upload local box data (attendance/progress/quiz/students) to central DB when connected.

@@ -24,6 +24,9 @@ exports.signout = function (req, res) {
 
   const sid = parseInt(student_id, 10);
   if (Number.isNaN(sid)) return res.status(400).json({ status: "error", code: "400", error: "Invalid student_id" });
+  if (req.user?.role === "student" && Number(req.user.id) !== sid) {
+    return res.status(403).json({ status: "error", code: "403", error: "Forbidden" });
+  }
   let obj = {
     student_id: sid,
     log_action: "logout",
@@ -31,8 +34,80 @@ exports.signout = function (req, res) {
   };
 
   common.insert(obj, "student_log", function (call2) {
-    res.json(call2);
+    // Clear bound device so the account can be used on a new device next login.
+    // (Session is also revoked by device_id mismatch once rebound.)
+    common.execute_query("update student set unique_id = NULL where student_id = ?", [sid], function () {
+      res.json(call2);
+    });
   });
+};
+
+exports.switch_device = function (req, res) {
+  const student_username = req.body?.student_username || req.query?.student_username;
+  const student_password = req.body?.student_password || req.query?.student_password;
+  const unique_id = req.body?.unique_id || req.query?.unique_id;
+
+  if (!student_username || !student_password) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
+  }
+  if (!unique_id) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing device id" });
+  }
+
+  common.selectAll(
+    "select * from student where student_username = ?",
+    [student_username],
+    async function (callback) {
+      if (callback.code != 200) {
+        logSecurityEvent(req, "switch_device_failed");
+        return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." });
+      }
+      const found = callback.result[0];
+      const ok = await verifyPassword(student_password, found.student_password);
+      if (!ok) {
+        logSecurityEvent(req, "switch_device_failed");
+        return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." });
+      }
+      if (needsPasswordUpgrade(found.student_password, student_password)) {
+        try { common.update({ student_password: await hashPassword(student_password) }, "student_id", found.student_id, "student", () => {}); } catch (_e) {}
+      }
+      common.selectAll(
+        "select * from student where student_username = ? and start_date <= ? and end_date >= ?",
+        [student_username, getCurrentDate(), getCurrentDate()],
+        function (callback1) {
+          if (callback1.code != 200) {
+            return res.json({ status: "error", code: "700", error: "Your subscription is ended. please contact admin." });
+          }
+          const student = callback1.result[0];
+          common.execute_query(
+            "update student set unique_id = ? where student_id = ?",
+            [unique_id, student.student_id],
+            function (u) {
+              if (u.code != SUCCESS) {
+                return res.json({ status: "error", code: "500", error: "Could not switch device. Please try again." });
+              }
+              let obj = {
+                student_id: student.student_id,
+                log_name: "device_switch",
+                log_time: getCurrentDateTime(),
+                created_date: getCurrentDateTime()
+              };
+              common.insert(obj, "student_log", function () {
+                const safe = { ...callback1 };
+                if (safe.result) safe.result = safe.result.map(({ student_password, f_password, ...rest }) => rest);
+                try {
+                  safe.token = signToken({ id: student.student_id, role: "student", username: student.student_username, device_id: unique_id });
+                  safe.token_type = "Bearer";
+                } catch (_e) {}
+                logSecurityEvent(req, "device_switched");
+                res.json(safe);
+              });
+            }
+          );
+        }
+      );
+    }
+  );
 };
 
 exports.login = function (req, res) {
@@ -42,6 +117,9 @@ exports.login = function (req, res) {
 
   if (!student_username || !student_password) {
     return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
+  }
+  if (!unique_id) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing device id" });
   }
 
   common.selectAll(
@@ -65,7 +143,7 @@ exports.login = function (req, res) {
                 const safe = { ...cb };
                 if (safe.result) safe.result = safe.result.map(({ student_password, f_password, ...rest }) => rest);
                 try {
-                  safe.token = signToken({ id: student.student_id, role: "student", username: student.student_username });
+                  safe.token = signToken({ id: student.student_id, role: "student", username: student.student_username, device_id: unique_id });
                   safe.token_type = "Bearer";
                 } catch (_e) {}
                 res.json(safe);
@@ -82,6 +160,7 @@ exports.login = function (req, res) {
                       created_date: getCurrentDateTime()
                     };
                     common.insert(obj, "student_log", function () {
+                      logSecurityEvent(req, "device_bound");
                       respondSafe(callback1);
                     });
                   }
@@ -97,10 +176,12 @@ exports.login = function (req, res) {
                   respondSafe(callback1);
                 });
               } else {
+                logSecurityEvent(req, "device_mismatch");
                 res.json({
                   status: "error",
-                  code: "500",
-                  error: "You previously login with some another device. Please contact admin for change device."
+                  code: "409",
+                  error_code: "DEVICE_MISMATCH",
+                  error: "This account is already logged in on another device. You can switch to this device."
                 });
               }
             } else {

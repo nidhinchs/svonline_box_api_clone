@@ -8,6 +8,10 @@ const add_data_to_box = require("../controllers/add_data_to_box");
 const temp = require("../controllers/temperature");
 const boxDataUpload = require("../controllers/boxDataUpload");
 const { requireAdminKey } = require("../controllers/security");
+const { createModeController } = require("../services/modeController");
+const { createJobStore } = require("../services/jobStore");
+
+const internalJobStore = createJobStore(require("../config/db"));
 
 /* GET home page. */
 router.get("/", function (req, res, next) {
@@ -15,6 +19,30 @@ router.get("/", function (req, res, next) {
 });
 router.get("/_health", (req, res) => {
   res.status("200").send("ok");
+});
+router.get("/internal/box/mode", async (req, res) => {
+  try {
+    const result = await createModeController().status();
+    res.json({ code: "200", status: "success", result: result });
+  } catch (error) {
+    res.status(500).json({
+      code: "500",
+      status: "error",
+      error_code: error.code || null,
+      error: error.message
+    });
+  }
+});
+router.get("/internal/box/jobs/:job_id", async (req, res) => {
+  try {
+    const job = await internalJobStore.getByJobId(req.params.job_id);
+    if (!job) {
+      return res.status(404).json({ code: "404", status: "error", error: "Job not found" });
+    }
+    res.json({ code: "200", status: "success", result: job });
+  } catch (error) {
+    res.status(500).json({ code: "500", status: "error", error: "Job lookup failed" });
+  }
 });
 //admin data
 router.get("/api/check_connection", requireAdminKey, syncData.check_connection);
