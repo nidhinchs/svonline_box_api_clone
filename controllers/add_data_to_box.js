@@ -1,7 +1,4 @@
-const fs = require("fs");
 let box_common = require("./common");
-// let common = require("./admin_common");
-const async = require("async");
 const path = require("path");
 
 const axios = require("axios");
@@ -13,7 +10,6 @@ const video_table = "video";
 const notes_table = "note";
 const quiz_table = "quiz";
 
-const filename = "course_data.sql";
 const { createJobStore } = require("../services/jobStore");
 const { scheduleAfterResponse } = require("../services/jobScheduler");
 
@@ -23,12 +19,42 @@ let video_urls = [];
 let note_urls = [];
 let update_id = 0;
 
-let baseurl = "https://kashtomiseswsaumilconxole.com:3003/api/";
-let course_url = "get_course_by_course_id?course_id=";
-let subject_url = "get_subjects_by_course_id?course_id=";
-let video_url = "get_video_by_subject_id?subject_id=";
-let note_url = "get_note_by_subject_id?subject_id=";
-let quiz_url = "get_quiz_by_subject_id?subject_id=";
+const config = require("../config/config").config();
+let baseurl = config.admin_api_base_url || "https://kashtomiseswsaumilconxole.com:3003/api/";
+const MANIFEST_URL = "box/manifest?course_id=";
+
+function adminHeaders() {
+  const h = {};
+  if (config.box_device_token) h["x-device-token"] = config.box_device_token;
+  return h;
+}
+
+async function fetchFreshFileUrl(fileKey) {
+  if (!fileKey) return null;
+  try {
+    const resp = await axios.get(baseurl + "box/files/url?key=" + encodeURIComponent(fileKey), { headers: adminHeaders(), timeout: 15000 });
+    if (resp.data && (resp.data.code == 200 || resp.data.code == "200")) {
+      const r = resp.data.result || {};
+      return r.url || null;
+    }
+  } catch (e) { console.error("fetchFreshFileUrl failed:", e.message); }
+  return null;
+}
+function safeKeyFromValue(v) {
+  if (typeof v !== "string") return null;
+  const m = v.match(/(?:^|\/)((?:images|pdfs|videos)\/[A-Za-z0-9._-]+)$/);
+  return m ? m[1] : null;
+}
+function sqlVal(value) {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "number") return String(value);
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+function insertRow(table, row) {
+  const cols = Object.keys(row);
+  const vals = cols.map((c) => sqlVal(row[c])).join(",");
+  return `INSERT INTO ${table} (${cols.join(",")}) VALUES (${vals});`;
+}
 
 function getWorker() {
   return require("./boxJobWorker").getWorker();
@@ -178,490 +204,274 @@ exports.add_course_to_box_from_server = function (req, res) {
 
 exports.runCourseCopy = function (job, callback) {
   let finished = false;
-  function finish(result) {
-    if (finished) return;
-    finished = true;
-    callback(result);
-  }
-
+  function finish(result) { if (finished) return; finished = true; callback(result); }
   video_urls = [];
   note_urls = [];
-  update_id = job.update_id;
+  update_id = job && job.update_id;
 
-  getCoursesInsertQuery(job.course_id, function (call4) {
-    if (!call4 || call4.code != 200) return finish(call4 || { code: "400", status: "error", error: "Course fetch failed" });
+  fetchManifest(job && job.course_id, async function (mres) {
+    if (!mres || (mres.code != 200 && mres.code != "200")) {
+      return finish(mres || { code: "400", status: "error", error: "Manifest fetch failed" });
+    }
+    const manifest = mres.result || {};
+    try {
+      validateManifest(manifest);
+      // Build file lists + normalized local paths (no SQL file / no string splitting)
+      buildQueryFromManifest(manifest);
 
-    getSubjectsInsertQuery(job.course_id, function (call2) {
-      if (!call2 || call2.code != 200) {
-        return finish(call2 || { code: "400", status: "error", error: "Subject fetch failed" });
-      }
+      // C10/C12: download media before DB import; bounded concurrency + verified downloader
+      await downloadMediaFiles(video_urls, update_id);
+      await downloadMediaFiles(note_urls, update_id);
 
-      const query = (call4.result || "") + "\n" + (call2.result || "");
-      try {
-        fs.writeFileSync(filename, query);
-      } catch (error) {
-        return finish({ code: "400", status: "error", error: error.message });
-      }
+      // C11: transactional upserts (atomic import)
+      await importManifestTransactional(manifest, db);
 
-      readFileAndAddToBox(function (call3) {
-        finish(call3 || { code: "200", status: "success" });
-      });
-    });
+      // Mark legacy status row done (jobStore also marks done; this is idempotent)
+      try { await update_log_status_async(); } catch (_e) {}
+
+      finish({ code: "200", status: "success" });
+    } catch (error) {
+      console.error("runCourseCopy failed:", error && (error.code || error.message));
+      finish({ code: "400", status: "error", error: (error && error.message) || "Course copy failed" });
+    }
   });
 };
 
-// exports.add_course_to_box_from_server = function (req, res) {
-//   let item = req.query;
+function update_log_status_async() {
+  return new Promise((resolve) => {
+    box_common.update({ status: 1 }, "update_id", update_id, "course_update_log", function (call1) { resolve(call1); });
+  });
+}
 
-//   video_urls = [];
-//   note_urls = [];
-//   update_id = 0;
+function fetchManifest(courseId, callback) {
+  axios.get(baseurl + MANIFEST_URL + courseId, { headers: adminHeaders(), timeout: 30000 })
+    .then(function (response) {
+      const data = response.data || {};
+      if (data.code == 200 || data.code == "200") return callback({ code: "200", status: "success", result: data.result });
+      callback({ code: "400", status: "error", error: data.error || "Manifest fetch failed" });
+    })
+    .catch(function (error) {
+      const status = error.response && error.response.status;
+      const msg = (error.response && error.response.data && error.response.data.error) || error.message;
+      callback({ code: String(status || 400), status: "error", error: msg || "Manifest fetch failed" });
+    });
+}
 
-//   box_common.select_first(
-//     "select * from course_update_log where status = ? order by created_date desc", [0],
-//     function (call1) {
-//       if (call1.code == 200) {
-//         const courseId = call1.result.course_id;
-//         update_id = call1.result.update_id;
+function buildQueryFromManifest(manifest) {
+  let query = "";
+  const course = manifest.course;
+  const subjects = Array.isArray(manifest.subjects) ? manifest.subjects : [];
+  const videos = Array.isArray(manifest.videos) ? manifest.videos : [];
+  const notes = Array.isArray(manifest.notes) ? manifest.notes : [];
+  const quizzes = Array.isArray(manifest.quizzes) ? manifest.quizzes : [];
+  if (course) query += insertRow("course", course) + "\n";
+  subjects.forEach((subject) => {
+    const row = Object.assign({}, subject);
+    const fileName = path.basename(row.note_url || "");
+    if (fileName && fileName !== ".") { note_urls.push({ url: row.note_url, key: safeKeyFromValue(row.note_url) }); row.note_url = `notes/${fileName}`; }
+    query += insertRow(subject_table, row) + "\n";
+  });
+  videos.forEach((video) => {
+    const row = Object.assign({}, video);
+    const fileName = path.basename(row.video_path || "");
+    if (fileName && fileName !== ".") { video_urls.push({ url: row.video_path, key: safeKeyFromValue(row.video_path) }); row.video_path = `videoes/${fileName}`; }
+    query += insertRow(video_table, row) + "\n";
+  });
+  notes.forEach((note) => {
+    const row = Object.assign({}, note);
+    const fileName = path.basename(row.note_path || "");
+    if (fileName && fileName !== ".") { note_urls.push({ url: row.note_path, key: safeKeyFromValue(row.note_path) }); row.note_path = `notes/${fileName}`; }
+    query += insertRow(notes_table, row) + "\n";
+  });
+  quizzes.forEach((quiz) => { if (!quiz || typeof quiz !== "object") return; query += insertRow(quiz_table, quiz) + "\n"; });
+  return query;
+}
 
-//         if (courseId != undefined) {
-//           let query = "";
-//           const sqlStream = fs.createWriteStream(filename);
+const downloader = require("../services/downloader");
+const db = require("../config/db");
 
-//           getCoursesInsertQuery(courseId, function (call1) {
-//             if (call1.code == 200) {
-//               query += call1.result + "\n";
-//               // sqlStream.write(call1.result + "\n");
+function upsertRow(conn, table, row) {
+  return new Promise((resolve, reject) => {
+    conn.query("INSERT INTO ?? SET ? ON DUPLICATE KEY UPDATE ?", [table, row, row], (err) => {
+      if (err) return reject(err);
+      resolve();
+    });
+  });
+}
 
-//               getSubjectsInsertQuery(courseId, function (call2) {
-//                 if (call2.code == 200) {
-//                   query += call2.result;
-//                   fs.writeFileSync(filename, query);
-//                   readFileAndAddToBox(function (call3) {
-//                     res.json(call3);
-//                   });
-//                 } else {
-//                   fs.writeFileSync(filename, query);
-//                   readFileAndAddToBox(function (call3) {
-//                     res.json(call3);
-//                   });
-//                 }
-//               });
-//             } else {
-//               res.json(call1);
-//             }
-//           });
-//         } else {
-//           res.json({
-//             code: "400",
-//             error: "Please give me course Id.",
-//             status: "error"
-//           });
-//         }
-//       } else {
-//         res.json(call1);
-//       }
-//     }
-//   );
-// };
+function importManifestTransactional(manifest, pool = db) {
+  const course = manifest.course;
+  const subjects = Array.isArray(manifest.subjects) ? manifest.subjects : [];
+  const videos = Array.isArray(manifest.videos) ? manifest.videos : [];
+  const notes = Array.isArray(manifest.notes) ? manifest.notes : [];
+  const quizzes = Array.isArray(manifest.quizzes) ? manifest.quizzes : [];
 
-function getCoursesInsertQuery(courseId, callback) {
-  if (courseId != undefined) {
-    const sqlStream = fs.createWriteStream("course_data.sql");
-
-    console.log(baseurl + course_url + courseId);
-
-    axios
-      .get(baseurl + course_url + courseId)
-      .then(function (response) {
-        let courseResult = response.data;
-        console.log(courseResult);
-        // Handle the successful response here
-        if (courseResult.code == 200) {
-          const course = courseResult.result;
-
-          // Generate insert query for the course
-          const courseColumns = Object.keys(course).join(",");
-          const courseValues = Object.values(course)
-            .map((value) => (value === null ? "NULL" : `'${value}'`))
-            .join(",");
-          const courseInsertQuery =
-            `INSERT INTO course (${courseColumns}) VALUES (${courseValues});` +
-            "\n";
-
-          console.log(courseInsertQuery);
-
-          callback({
-            code: "200",
-            status: "success",
-            result: courseInsertQuery
-          });
-        } else {
-          callback({
-            code: "400",
-            error: `Failed to fetch ${course_table}:` + courseResult.error,
-            status: "error"
-          });
-          console.log(`Failed to fetch ${course_table}:`, courseResult.error);
+  return new Promise((resolve, reject) => {
+    pool.getConnection((err, conn) => {
+      if (err) return reject(err);
+      const done = (e) => {
+        if (e) {
+          return conn.rollback(() => { conn.release(); reject(e); });
         }
-        // console.log('Response data:', response.data);
-      })
-      .catch(function (error) {
-        callback({
-          code: "400",
-          error: `Failed to fetch course:`,
-          status: "error"
+        conn.commit((commitErr) => {
+          if (commitErr) return conn.rollback(() => { conn.release(); reject(commitErr); });
+          conn.release();
+          resolve();
         });
-        // Handle any errors that occurred during the request
-        console.error("Error:", error);
+      };
+
+      conn.beginTransaction(async (txErr) => {
+        if (txErr) { conn.release(); return reject(txErr); }
+        try {
+          if (course) await upsertRow(conn, "course", course);
+          for (const s of subjects) await upsertRow(conn, subject_table, s);
+          for (const v of videos) await upsertRow(conn, video_table, v);
+          for (const n of notes) await upsertRow(conn, notes_table, n);
+          for (const q of quizzes) await upsertRow(conn, quiz_table, q);
+          done();
+        } catch (e) {
+          done(e);
+        }
       });
+    });
+  });
+}
+
+async function resolveDownloadUrl(entry) {
+  if (entry && typeof entry === "object") {
+    if (entry.key) { const fresh = await fetchFreshFileUrl(entry.key); if (fresh) return { url: fresh, key: entry.key }; }
+    return { url: entry.url || null, key: entry.key || null, expectedSize: entry.expectedSize ?? null, expectedChecksum: entry.expectedChecksum ?? null };
+  }
+  const url = typeof entry === "string" ? entry : null;
+  const key = safeKeyFromValue(url);
+  if (key) { const fresh = await fetchFreshFileUrl(key); if (fresh) return { url: fresh, key }; }
+  return { url, key, expectedSize: null, expectedChecksum: null };
+}
+
+function destFor(entry, folder) {
+  const raw = (entry && typeof entry === "object") ? (entry.url || entry.key || "") : String(entry || "");
+  let name = path.basename(String(raw).split("?")[0]);
+  if (!name || name === '.' || name === '/') name = `file-${Date.now()}`;
+  return path.join(folder, name);
+}
+
+function isDownloadableEntry(entry) {
+  if (!entry) return false;
+  if (typeof entry === "string") return entry.trim().length > 0;
+  if (typeof entry === "object") return Boolean(entry.url || entry.key);
+  return false;
+}
+
+async function downloadMediaFiles(entries, jobUpdateId) {
+  const list = (Array.isArray(entries) ? entries : []).filter(isDownloadableEntry);
+  if (list.length === 0) {
+    try { if (jobUpdateId != null && typeof jobStore.updateJob === "function") await jobStore.updateJob(jobUpdateId, { bytes_done: 0, bytes_total: 0 }); } catch (_e) {}
+    return { downloaded: 0, bytesDone: 0, bytesTotal: 0 };
+  }
+
+  const baseTotal = list.reduce((sum, e) => sum + (Number(e && e.expectedSize) || 0), 0);
+  const concurrency = Math.max(1, Number(process.env.BOX_DOWNLOAD_CONCURRENCY || 4));
+  let lastReported = 0;
+  let progressWrite = Promise.resolve();
+  const reportProgress = (done, total) => {
+    if (jobUpdateId == null || typeof jobStore.updateJob !== "function") return;
+    progressWrite = progressWrite.then(() => jobStore.updateJob(jobUpdateId, { bytes_done: done, bytes_total: total })).catch(() => {});
+  };
+  reportProgress(0, baseTotal);
+
+  const files = list.map((entry) => ({
+    getUrl: async () => {
+      const resolved = await resolveDownloadUrl(entry);
+      if (!resolved.url) {
+        const err = new Error("No download URL available");
+        err.code = "MISSING_URL";
+        throw err;
+      }
+      return resolved.url;
+    },
+    destPath: destFor(entry, entry.folder || "./public/videos/"),
+    expectedSize: entry && entry.expectedSize != null ? Number(entry.expectedSize) : null,
+    expectedChecksum: entry && (entry.expectedChecksum || entry.checksum) || null,
+    timeoutMs: Number(process.env.BOX_DOWNLOAD_TIMEOUT_MS || 30000),
+    maxRetries: Number(process.env.BOX_DOWNLOAD_MAX_RETRIES || 3),
+    backoffMs: Number(process.env.BOX_DOWNLOAD_BACKOFF_MS || 500)
+  }));
+
+  await downloader.downloadMany(files, {
+    concurrency,
+    stopOnError: true,
+    onProgress: ({ bytesDone, bytesTotal }) => {
+      const total = bytesTotal || baseTotal || 0;
+      const monotonic = Math.max(lastReported, bytesDone);
+      lastReported = (total > 0 && monotonic > total) ? total : monotonic;
+      reportProgress(lastReported, total);
+    }
+  });
+  await progressWrite.catch(() => {});
+
+  const finalTotal = baseTotal || lastReported;
+  return { downloaded: list.length, bytesDone: lastReported, bytesTotal: finalTotal };
+}
+
+function validateManifest(manifest) {
+  if (!manifest || typeof manifest !== "object") {
+    const e = new Error("Invalid manifest"); e.code = "INVALID_MANIFEST"; throw e;
+  }
+  if (!manifest.course || manifest.course.course_id == null) {
+    const e = new Error("Manifest missing course"); e.code = "INVALID_MANIFEST"; throw e;
+  }
+  const arrays = ["subjects", "videos", "notes", "quizzes"];
+  for (const k of arrays) {
+    if (manifest[k] != null && !Array.isArray(manifest[k])) {
+      const e = new Error(`Manifest ${k} must be an array`); e.code = "INVALID_MANIFEST"; throw e;
+    }
   }
 }
 
-function getSubjectsInsertQuery(courseId, callback) {
-  console.log(baseurl + subject_url + courseId);
-  axios
-    .get(baseurl + subject_url + courseId)
-    .then(function (response) {
-      let result = response.data;
-      if (result.code == 200) {
-        const subjects = result.result;
-
-        let insertQueries = subjects
-          .map((subject) => {
-            const videoFileName = path.basename(subject.note_url);
-
-            if (videoFileName != "") {
-              note_urls.push(subject.note_url);
-              subject.note_url = `notes/${videoFileName}`;
-            }
-
-            const columns = Object.keys(subject).join(",");
-            const values = Object.values(subject)
-              .map((value) => (value === null ? "NULL" : `'${value}'`))
-              .join(",");
-            return `INSERT INTO ${subject_table} (${columns}) VALUES (${values});`;
-          })
-          .join("\n");
-
-        console.log(insertQueries);
-
-        getVideoInsertQuery(subjects, function (call1) {
-          if (call1.code == 200) {
-            insertQueries += call1.result;
-          }
-          getNotesInsertQuery(subjects, function (call2) {
-            if (call2.code == 200) {
-              insertQueries += call2.result;
-            }
-
-            getQuizInsertQuery(subjects, function (call3) {
-              if (call3.code == 200) {
-                insertQueries += call3.result;
-              }
-              callback({
-                code: "200",
-                status: "success",
-                result: insertQueries
-              });
-            });
-          });
-        });
-
-        //   callback({
-        //     code: "200",
-        //     status: "success",
-        //     result: insertQueries
-        //   });
-      } else {
-        callback({
-          code: "400",
-          error: `Failed to fetch ${subject_table}:` + result.error,
-          status: "error"
-        });
-      }
-    })
-    .catch(function (error) {
-      // Handle any errors that occurred during the request
-      console.error("Error:", error);
-    });
-}
-
-function getVideoInsertQuery(subjects, callback) {
+function buildQueryFromManifest(manifest) {
+  // kept for compatibility with existing callers/tests; no longer written to disk
   let query = "";
-  async.eachSeries(subjects, (subject, next) => {
-    axios
-      .get(baseurl + video_url + subject.subject_id)
-      .then(function (response) {
-        let videoResult = response.data;
-        if (videoResult.code == 200) {
-          let videoQueries = videoResult.result
-            .map((video) => {
-              const videoFileName = path.basename(video.video_path);
-
-              if (videoFileName != "") {
-                video_urls.push(video.video_path);
-                video.video_path = `videoes/${videoFileName}`;
-              }
-              const video_columns = Object.keys(video).join(",");
-              const video_values = Object.values(video)
-                .map((value) => (value === null ? "NULL" : `'${value}'`))
-                .join(",");
-              return (
-                `INSERT INTO ${video_table} (${video_columns}) VALUES (${video_values});` +
-                "\n"
-              );
-            })
-            .join("\n");
-          console.log("*********** video queries ***********************//");
-          console.log(videoQueries);
-          query += videoQueries;
-          console.log(subject.subject_id);
-          console.log(subjects[subjects.length - 1].subject_id);
-        }
-
-        if (subject.subject_id == subjects[subjects.length - 1].subject_id) {
-          console.log("******************query***************************");
-          console.log(query);
-          callback({
-            code: "200",
-            status: "success",
-            result: query
-          });
-        } else {
-          next();
-        }
-      })
-      .catch(function (error) {
-        // Handle any errors that occurred during the request
-        console.error("Error:", error);
-      });
-  });
-}
-
-function getNotesInsertQuery(subjects, callback) {
-  let query = "";
-  async.eachSeries(subjects, (subject, next) => {
-    axios
-      .get(baseurl + note_url + subject.subject_id)
-      .then(function (response) {
-        let videoResult = response.data;
-        if (videoResult.code == 200) {
-          let videoQueries = videoResult.result
-            .map((video) => {
-              const videoFileName = path.basename(video.note_path);
-              console.log(videoFileName);
-
-              if (videoFileName != "") {
-                note_urls.push(video.note_path);
-                video.note_path = `notes/${videoFileName}`;
-              }
-
-              const video_columns = Object.keys(video).join(",");
-              const video_values = Object.values(video)
-                .map((value) => (value === null ? "NULL" : `'${value}'`))
-                .join(",");
-              return (
-                `INSERT INTO ${notes_table} (${video_columns}) VALUES (${video_values});` +
-                "\n"
-              );
-            })
-            .join("\n");
-          console.log("*********** video queries ***********************//");
-          console.log(videoQueries);
-          query += videoQueries;
-          console.log(subject.subject_id);
-          console.log(subjects[subjects.length - 1].subject_id);
-        }
-
-        if (subject.subject_id == subjects[subjects.length - 1].subject_id) {
-          console.log("******************query***************************");
-          console.log(query);
-          callback({
-            code: "200",
-            status: "success",
-            result: query
-          });
-        } else {
-          next();
-        }
-      })
-      .catch(function (error) {
-        // Handle any errors that occurred during the request
-        console.error("Error:", error);
-      });
-  });
-}
-
-function getQuizInsertQuery(subjects, callback) {
-  let query = "";
-  async.eachSeries(subjects, (subject, next) => {
-    axios
-      .get(baseurl + quiz_url + subject.subject_id)
-      .then(function (response) {
-        let videoResult = response.data;
-        if (videoResult.code == 200) {
-          let videoQueries = videoResult.result
-            .map((video) => {
-              const video_columns = Object.keys(video).join(",");
-              const video_values = Object.values(video)
-                .map((value) => (value === null ? "NULL" : `'${value}'`))
-                .join(",");
-              return (
-                `INSERT INTO ${quiz_table} (${video_columns}) VALUES (${video_values});` +
-                "\n"
-              );
-            })
-            .join("\n");
-          console.log("*********** video queries ***********************//");
-          console.log(videoQueries);
-          query += videoQueries;
-          console.log(subject.subject_id);
-          console.log(subjects[subjects.length - 1].subject_id);
-        }
-
-        if (subject.subject_id == subjects[subjects.length - 1].subject_id) {
-          console.log("******************query***************************");
-          console.log(query);
-          callback({
-            code: "200",
-            status: "success",
-            result: query
-          });
-        } else {
-          next();
-        }
-      })
-      .catch(function (error) {
-        // Handle any errors that occurred during the request
-        console.error("Error:", error);
-      });
-  });
-}
-
-function readFileAndAddToBox(callback) {
-  const generatedSql = fs.readFileSync(filename, "utf8");
-
-  fs.readFile(filename, "utf8", (readError, generatedSql) => {
-    if (readError) {
-      console.error("Error reading SQL file:", readError);
-      return;
+  const course = manifest.course;
+  const subjects = Array.isArray(manifest.subjects) ? manifest.subjects : [];
+  const videos = Array.isArray(manifest.videos) ? manifest.videos : [];
+  const notes = Array.isArray(manifest.notes) ? manifest.notes : [];
+  const quizzes = Array.isArray(manifest.quizzes) ? manifest.quizzes : [];
+  if (course) query += insertRow("course", course) + "\n";
+  subjects.forEach((subject) => {
+    if (!subject || typeof subject !== "object") return;
+    const row = Object.assign({}, subject);
+    const noteUrl = row.note_url;
+    const fileName = noteUrl ? path.basename(String(noteUrl)) : "";
+    if (noteUrl && fileName && fileName !== ".") {
+      note_urls.push({ url: noteUrl, key: safeKeyFromValue(noteUrl), expectedSize: row.note_size ?? row.file_size ?? null, expectedChecksum: row.note_checksum ?? row.checksum ?? null, folder: "./public/notes/" });
+      row.note_url = `notes/${fileName}`;
     }
-
-    // Split the SQL script into individual queries
-    const insertQueries = generatedSql
-      .split(";")
-      .filter((query) => query.trim() !== "");
-
-    // Execute insert queries sequentially
-    executeInsertQueriesSequentially(insertQueries, function (call1) {
-      callback(call1);
-    });
+    query += insertRow(subject_table, row) + "\n";
   });
-}
-
-function executeInsertQueriesSequentially(queries, callback) {
-  const sqlstring = require("sqlstring");
-  async.eachSeries(queries, (query, next) => {
-    const correctedQuery = sqlstring.format(query);
-
-    // console.log(query);
-    box_common.execute_query(correctedQuery, async function (call1) {
-      console.log(call1);
-      if (queries[queries.length - 1] == query) {
-        if (video_urls.length > 0) {
-          await downloadFiles(function (call1) {
-            callback(call1);
-          });
-        } else {
-          if (note_urls.length > 0) {
-            downloadNoteFiles(function (call1) {
-              callback(call1);
-            });
-          } else {
-            update_log_status(function (call2) {
-              callback(call2);
-            });
-          }
-        }
-      } else {
-        next();
-      }
-    });
+  videos.forEach((video) => {
+    if (!video || typeof video !== "object") return;
+    const row = Object.assign({}, video);
+    const videoPath = row.video_path;
+    const fileName = videoPath ? path.basename(String(videoPath)) : "";
+    if (videoPath && fileName && fileName !== ".") {
+      video_urls.push({ url: videoPath, key: safeKeyFromValue(videoPath), expectedSize: row.video_size ?? row.file_size ?? row.size ?? null, expectedChecksum: row.video_checksum ?? row.checksum ?? null, folder: "./public/videos/" });
+      row.video_path = `videoes/${fileName}`;
+    }
+    query += insertRow(video_table, row) + "\n";
   });
-}
-
-async function downloadFiles(callback) {
-  async.eachSeries(video_urls, (url, next) => {
-    new Promise((resolve, reject) => {
-      const https = require("https");
-      let downloadFolderPath = "./public/videoes/";
-      console.log("url------------------>");
-      console.log(url);
-
-      const splitUrl = url.split("/");
-      const filename = splitUrl[splitUrl.length - 1];
-
-      const outputPath = `${downloadFolderPath}${filename}`;
-
-      console.log(outputPath);
-
-      if (!fs.existsSync(`${downloadFolderPath}`)) {
-        fs.mkdirSync(`${downloadFolderPath}`, {
-          recursive: true
-        });
-      }
-
-      const options = {
-        hostname: splitUrl[2], // Extract the hostname from the URL
-        path: `/${splitUrl.slice(3).join("/")}`, // Extract the path from the URL
-        followRedirects: true // Handle HTTP redirects
-      };
-
-      const file = fs.createWriteStream(outputPath);
-
-      const request = https.get(options, (res) => {
-        if (res.statusCode === 200) {
-          console.log("get success");
-          res.pipe(file);
-          // res.pipe(file).on("close", resolve);
-
-          file.on("finish", () => {
-            file.close(() => {
-              console.log(`Downloaded: ${filename}`);
-              resolve(); // Resolve the promise when download is complete
-              if (video_urls[video_urls.length - 1] == url) {
-                console.log("finish videoes");
-                if (note_urls.length > 0) {
-                  downloadNoteFiles(function (call1) {
-                    callback(call1);
-                  });
-                } else {
-                  update_log_status(function (call2) {
-                    callback(call2);
-                  });
-                }
-              } else {
-                console.log("next");
-                next();
-              }
-            });
-          });
-        } else {
-          reject(res.statusCode);
-          callback({
-            status: res.statusCode.toString(),
-            code: "400",
-            error: "there is some download error"
-          });
-          console.log("get error" + res.statusCode);
-        }
-      });
-      request.on("error", (error) => {
-        reject(`Download Error: ${error}`);
-      });
-    });
+  notes.forEach((note) => {
+    if (!note || typeof note !== "object") return;
+    const row = Object.assign({}, note);
+    const notePath = row.note_path;
+    const fileName = notePath ? path.basename(String(notePath)) : "";
+    if (notePath && fileName && fileName !== ".") {
+      note_urls.push({ url: notePath, key: safeKeyFromValue(notePath), expectedSize: row.note_size ?? row.file_size ?? row.size ?? null, expectedChecksum: row.note_checksum ?? row.checksum ?? null, folder: "./public/notes/" });
+      row.note_path = `notes/${fileName}`;
+    }
+    query += insertRow(notes_table, row) + "\n";
   });
+  quizzes.forEach((quiz) => { if (!quiz || typeof quiz !== "object") return; query += insertRow(quiz_table, quiz) + "\n"; });
+  return query;
 }
 
 function update_log_status(callback) {
@@ -680,75 +490,8 @@ function update_log_status(callback) {
   );
 }
 
-function downloadNoteFiles(callback) {
-  async.eachSeries(note_urls, (url, next) => {
-    new Promise((resolve, reject) => {
-      const https = require("https");
-      let downloadFolderPath = "./public/notes/";
-      console.log("url------------>");
-      console.log(url);
 
-      const splitUrl = url.split("/");
-      const filename = splitUrl[splitUrl.length - 1];
-
-      const outputPath = `${downloadFolderPath}${filename}`;
-
-      console.log(outputPath);
-
-      if (!fs.existsSync(`${downloadFolderPath}`)) {
-        fs.mkdirSync(`${downloadFolderPath}`, {
-          recursive: true
-        });
-      }
-
-      const options = {
-        hostname: splitUrl[2], // Extract the hostname from the URL
-        path: `/${splitUrl.slice(3).join("/")}`, // Extract the path from the URL
-        followRedirects: true // Handle HTTP redirects
-      };
-      const file = fs.createWriteStream(outputPath);
-      try {
-        const request = https.get(options, (res) => {
-          res.pipe(file);
-          file.on("finish", () => {
-            file.close(() => {
-              console.log(`Downloaded: ${filename}`);
-              resolve(); // Resolve the promise when download is complete
-              if (res.statusCode === 200) {
-                console.log("get success");
-                res.pipe(file).on("close", resolve);
-
-                if (note_urls[note_urls.length - 1] == url) {
-                  update_log_status(function (call3) {
-                    callback(call3);
-                  });
-                } else {
-                  next();
-                }
-              } else {
-                // reject(res.statusCode);
-                callback({
-                  status: res.statusCode.toString(),
-                  code: "400",
-                  error: "there is some download error"
-                });
-                console.log("get error" + res.statusCode);
-              }
-            });
-          });
-        });
-
-        request.on("error", (error) => {
-          reject(`Download Error: ${error}`);
-        });
-      } catch (e) {
-        console.log(e);
-        callback({
-          status: "error",
-          code: "400",
-          error: e.code
-        });
-      }
-    });
-  });
-}
+exports.importManifestTransactional = importManifestTransactional;
+exports.downloadMediaFiles = downloadMediaFiles;
+exports.validateManifest = validateManifest;
+exports._destFor = destFor;

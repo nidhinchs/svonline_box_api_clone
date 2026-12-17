@@ -59,11 +59,13 @@ function createFakeDeps(overrides = {}) {
     events,
     jobStore,
     modeController,
+    networkReady: async () => { events.push("network_ready"); return { ok: true }; },
     jobRunner: async () => {
       events.push("runner");
     },
     logger: { log() {}, error() {} },
     jobTimeoutMs: 200,
+    networkReadyTimeoutMs: 200,
     ...overrides
   };
 }
@@ -77,6 +79,7 @@ test("worker switches, runs, marks done, and restores hotspot", async () => {
   assert.deepEqual(deps.events, [
     "state:waiting_for_network",
     "internet",
+    "network_ready",
     "state:downloading",
     "runner",
     "done",
@@ -98,6 +101,7 @@ test("worker marks failed and restores hotspot when the runner throws", async ()
   assert.deepEqual(deps.events, [
     "state:waiting_for_network",
     "internet",
+    "network_ready",
     "state:downloading",
     "runner",
     "failed",

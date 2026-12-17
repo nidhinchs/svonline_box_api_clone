@@ -32,11 +32,12 @@ const localOriginPattern = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 app.use(
   cors({
     origin: function (origin, callback) {
-      if (!origin || allowedOrigins.length === 0) return callback(null, false);
+      if (!origin) return callback(null, false);
       if (allowedOrigins.includes(origin)) return callback(null, true);
       if (config.cors_allow_localhost_any_port && localOriginPattern.test(origin)) {
         return callback(null, true);
       }
+      if (allowedOrigins.length === 0) return callback(null, false);
       return callback(new Error("CORS origin not allowed"));
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -153,15 +154,32 @@ if (tlsAvailable && !tlsExplicitlyDisabled) {
 const BOOT_JOB_KICK_DELAY_MS = Number(process.env.BOX_BOOT_JOB_KICK_DELAY_MS || 15000);
 async function bootJobKick() {
   const worker = require("./controllers/boxJobWorker");
+  const { waitForNetworkReady } = require("./services/networkReady");
+  const { createJobStore } = require("./services/jobStore");
   const maxAttempts = Number(process.env.BOX_BOOT_JOB_KICK_ATTEMPTS || 3);
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      await worker.getWorker().recoverStale(Number(process.env.BOX_JOB_STALE_MS || 10 * 60 * 1000));
-      const jobs = await worker.kick();
+      const w = worker.getWorker();
+      await w.recoverStale(Number(process.env.BOX_JOB_STALE_MS || 10 * 60 * 1000));
+      const store = createJobStore(require("./config/db"));
+      const active = typeof store.getActiveJob === "function" ? await store.getActiveJob() : null;
+      if (active) {
+        await waitForNetworkReady({
+          timeoutMs: Number(process.env.BOX_BOOT_NETWORK_READY_TIMEOUT_MS || process.env.BOX_NETWORK_READY_TIMEOUT_MS || 60000)
+        });
+      }
+      const jobs = await w.kick();
       if (jobs && jobs.length) console.log(`Boot job worker processed ${jobs.length} job(s)`);
       return;
     } catch (error) {
       console.error(`Boot job kick attempt ${attempt} failed:`, error.code || "", error.message);
+      // C15: on network/clock/readiness failure, ensure hotspot restored so box is recoverable.
+      try {
+        const { createModeController } = require("./services/modeController");
+        await createModeController().toHotspot();
+      } catch (restoreError) {
+        console.error("Boot job kick hotspot restore failed:", restoreError.message);
+      }
       if (attempt < maxAttempts) {
         await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
       }

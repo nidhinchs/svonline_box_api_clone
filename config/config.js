@@ -71,6 +71,9 @@ exports.config = function () {
       username: process.env.EXPORT_DB_USER || fileCfg.export_db?.username,
       password: process.env.EXPORT_DB_PASSWORD || fileCfg.export_db?.password,
       database: process.env.EXPORT_DB_NAME || fileCfg.export_db?.database
-    }
+    },
+    // Box -> admin API (scoped device auth). No hardcoded admin key.
+    admin_api_base_url: (process.env.ADMIN_API_BASE_URL || "https://kashtomiseswsaumilconxole.com:3003/api/").replace(/\/*$/, "/"),
+    box_device_token: process.env.BOX_DEVICE_TOKEN || ""
   };
 };

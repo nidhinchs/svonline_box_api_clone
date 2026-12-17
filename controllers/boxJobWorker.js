@@ -1,6 +1,7 @@
 const { STATES } = require("../services/jobState");
 const { createJobStore } = require("../services/jobStore");
 const { createModeController } = require("../services/modeController");
+const { waitForNetworkReady } = require("../services/networkReady");
 
 let defaultDependencies = null;
 
@@ -10,6 +11,7 @@ function getDefaultDependencies() {
   defaultDependencies = {
     jobStore: createJobStore(pool),
     modeController: createModeController(),
+    networkReady: waitForNetworkReady,
     jobRunner: (job) => {
       const copy = require("./add_data_to_box");
       return new Promise((resolve, reject) => {
@@ -22,7 +24,8 @@ function getDefaultDependencies() {
       });
     },
     logger: console,
-    jobTimeoutMs: Number(process.env.BOX_JOB_TIMEOUT_MS || 6 * 60 * 60 * 1000)
+    jobTimeoutMs: Number(process.env.BOX_JOB_TIMEOUT_MS || 6 * 60 * 60 * 1000),
+    networkReadyTimeoutMs: Number(process.env.BOX_NETWORK_READY_TIMEOUT_MS || 60000)
   };
   return defaultDependencies;
 }
@@ -59,6 +62,13 @@ function createBoxJobWorker(dependencies = {}) {
       if (modeController && typeof modeController.toInternet === "function") {
         await modeController.toInternet();
         modeWasChanged = true;
+      }
+
+      if (typeof deps.networkReady === "function") {
+        await deps.networkReady({
+          timeoutMs: deps.networkReadyTimeoutMs,
+          config: deps.config
+        });
       }
 
       await jobStore.transition(

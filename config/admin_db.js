@@ -1,16 +1,39 @@
 var mysql = require("mysql");
 let config = require("./config").config();
 
-var pool = mysql.createPool({
-  connectionLimit: 100, //important
-  host: config.export_db.host,
-  port: config.export_db.port,
-  user: config.export_db.username,
-  password: config.export_db.password,
-  database: config.export_db.database,
-  debug: false,
-  multipleStatements: true,
-  timezone: "Asia/Kolkata"
-});
+function hasConfig() {
+  const db = (config && config.export_db) || {};
+  return Boolean(db.host && db.username && db.database);
+}
 
-module.exports = pool;
+let pool = null;
+function getPool() {
+  if (pool) return pool;
+  if (!hasConfig()) {
+    const err = new Error("Central admin DB is not configured on this box");
+    err.code = "ADMIN_DB_NOT_CONFIGURED";
+    throw err;
+  }
+  const db = config.export_db;
+  pool = mysql.createPool({
+    connectionLimit: 100,
+    host: db.host,
+    port: db.port,
+    user: db.username,
+    password: db.password,
+    database: db.database,
+    debug: false,
+    multipleStatements: true,
+    timezone: "Asia/Kolkata"
+  });
+  return pool;
+}
+
+module.exports = {
+  query(sql, params, cb) {
+    return getPool().query(sql, params, cb);
+  },
+  getConnection(cb) {
+    return getPool().getConnection(cb);
+  }
+};

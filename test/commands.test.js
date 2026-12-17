@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const childProcess = require("child_process");
 
 const calls = [];
-childProcess.exec = function (command, callback) {
-  calls.push(command);
+childProcess.execFile = function (command, args, callback) {
+  calls.push({ command, args });
   callback(null, "", "");
 };
 
@@ -32,7 +32,7 @@ test("POST /api/reboot handler runs sudo reboot", () => {
   commands.reboot({}, res);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0], "sudo reboot");
+  assert.deepEqual(calls[0], { command: "sudo", args: ["reboot"] });
   assert.equal(res.body.code, "200");
 });
 
@@ -43,6 +43,6 @@ test("POST /api/shut_down handler powers off", () => {
   commands.shut_down({}, res);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0], "sudo shutdown -h now");
+  assert.deepEqual(calls[0], { command: "sudo", args: ["shutdown", "-h", "now"] });
   assert.equal(res.body.code, "200");
 });
