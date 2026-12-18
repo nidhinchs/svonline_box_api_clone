@@ -2,6 +2,15 @@ const { execFile } = require("child_process");
 
 const DEFAULT_MODE_COMMAND = "/usr/local/sbin/svonline-mode";
 
+function boolEnv(value) {
+  return ["1", "true", "yes", "on"].includes(String(value || "").toLowerCase());
+}
+
+function modeSwitchDisabled(options = {}) {
+  if (options.disabled !== undefined) return Boolean(options.disabled);
+  return boolEnv(process.env.BOX_SKIP_MODE_SWITCH);
+}
+
 function parseMode(text) {
   const value = String(text || "").toLowerCase();
   if (value.includes("hotspot")) return "hotspot";
@@ -28,6 +37,14 @@ function runCommand(command, args, timeoutMs) {
 }
 
 function createModeController(options = {}) {
+  if (modeSwitchDisabled(options)) {
+    return {
+      toInternet: async function () { return { skipped: true }; },
+      toHotspot: async function () { return { skipped: true }; },
+      status: async function () { return { mode: "internet", source: "disabled" }; }
+    };
+  }
+
   const command = options.command || process.env.SVONLINE_MODE_CMD || DEFAULT_MODE_COMMAND;
   const timeoutMs = Number(options.timeoutMs || process.env.SVONLINE_MODE_TIMEOUT_MS || 90000);
 

@@ -21,6 +21,14 @@ test("parseMode maps helper output", () => {
   assert.equal(parseMode(""), "unknown");
 });
 
+test("disabled controller skips mode switches", async () => {
+  const controller = createModeController({ disabled: true });
+
+  assert.deepEqual(await controller.toInternet(), { skipped: true });
+  assert.deepEqual(await controller.toHotspot(), { skipped: true });
+  assert.deepEqual(await controller.status(), { mode: "internet", source: "disabled" });
+});
+
 test("mock helper success: status and switches resolve", async () => {
   const helper = makeHelper('echo internet');
   const controller = createModeController({ command: helper });
