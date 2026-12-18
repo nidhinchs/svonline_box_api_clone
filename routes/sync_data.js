@@ -58,7 +58,6 @@ router.get("/api/upload_box_data_to_server", requireAdminKey, function (req, res
 router.get("/api/disable_access_point", requireAdminKey, temp.disable_access_point1);
 router.get(
   "/api/download_course_with_course_id",
-  requireAdminKey,
   add_data_to_box.download_course_with_course_id
 );
 router.get(
@@ -68,7 +67,6 @@ router.get(
 );
 router.get(
   "/api/download_old_course",
-  requireAdminKey,
   add_data_to_box.download_old_course
 );
 
