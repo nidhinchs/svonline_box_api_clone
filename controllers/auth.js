@@ -16,7 +16,9 @@ const PUBLIC_PATHS = new Set([
   "/api/f_check_device_for_reset_pwd",
   "/api/request_password_reset",
   "/api/request_f_password_reset",
-  "/api/reset_password_with_code"
+  "/api/reset_password_with_code",
+  "/api/f_reset_password_with_code",
+  "/api/f_switch_device"
 ]);
 
 function signToken(payload) {

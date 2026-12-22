@@ -77,6 +77,9 @@ router.post("/api/generate_student_reset_code", requireRole("admin", "franchise"
 
 router.get("/api/signout", requireRole("student", "admin", "franchise"), student.signout);
 router.post("/api/f_login", loginRateLimit, student.f_login);
+router.post("/api/f_switch_device", loginRateLimit, student.f_switch_device);
+router.post("/api/f_reset_password_with_code", loginRateLimit, student.f_reset_password_with_code);
+router.post("/api/generate_franchise_reset_code", requireRole("admin"), student.generate_franchise_reset_code);
 router.get("/api/get_profile", requireRole("student", "admin"), student.get_profile);
 router.get("/api/check_student_status", student.check_student_status);
 

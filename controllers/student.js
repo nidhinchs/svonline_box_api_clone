@@ -224,8 +224,25 @@ exports.check_device_for_reset_pwd = function (req, res) {
 exports.f_check_device_for_reset_pwd = function (req, res) {
   const { f_username, unique_id } = req.query;
   if (!f_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
-  common.selectAll("select f_id, f_username from franchise where f_username = ? and unique_id = ?", [f_username, unique_id], function (callback) {
-    res.json(callback);
+  common.selectAll("select f_id, f_username, unique_id from franchise where f_username = ?", [f_username], function (callback) {
+    if (!callback || callback.code !== 200 || !callback.result || !callback.result.length) {
+      return res.json({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
+    }
+    const row = callback.result[0];
+    const registered = !!row.unique_id;
+    const sameDevice = registered && String(row.unique_id) === String(unique_id);
+    if (sameDevice) {
+      return res.json({ status: "success", code: SUCCESS, result: [{ f_id: row.f_id, f_username: row.f_username }], reset_method: "device" });
+    }
+    return res.json({
+      status: "error",
+      code: registered ? "409" : "404",
+      error_code: registered ? "DEVICE_MISMATCH" : "DEVICE_NOT_REGISTERED",
+      can_use_center_code: true,
+      error: registered
+        ? "This device is not registered for this franchise account. You can reset using center code."
+        : "This account is not registered on this device. You can reset using center code."
+    });
   });
 };
 
@@ -264,9 +281,9 @@ exports.f_change_pwd = async function (req, res) {
 };
 
 exports.f_login = function (req, res) {
-  const student_username = req.body.f_username;
-  const student_password = req.body.f_password;
-  const unique_id = req.body.unique_id;
+  const student_username = req.body?.f_username || req.body?.student_username;
+  const student_password = req.body?.f_password || req.body?.student_password;
+  const unique_id = req.body?.unique_id;
   if (!student_username || !student_password) return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
 
   common.selectAll(
@@ -281,19 +298,56 @@ exports.f_login = function (req, res) {
           try { common.update({ f_password: await hashPassword(student_password) }, "f_id", row.f_id, "franchise", () => {}); } catch (_e) {}
         }
         const safe = { ...callback1, result: callback1.result.map(({ f_password, ...rest }) => rest) };
-        try { safe.token = signToken({ id: row.f_id, role: "franchise", username: row.f_username }); safe.token_type = "Bearer"; } catch (_e) {}
+        try { safe.token = signToken({ id: row.f_id, role: "franchise", username: row.f_username, device_id: unique_id }); safe.token_type = "Bearer"; } catch (_e) {}
         if (!row.unique_id) {
           common.execute_query("update franchise set unique_id = ? where f_id = ?", [unique_id, row.f_id], function () { res.json(safe); });
         } else if (row.unique_id == unique_id) {
           res.json(safe);
         } else {
-          res.json({ status: "error", code: "500", error: "You previously login with some another device. Please contact admin for change device." });
+          logSecurityEvent(req, "f_device_mismatch");
+          res.json({
+            status: "error",
+            code: "409",
+            error_code: "DEVICE_MISMATCH",
+            error: "This account is already logged in on another device. You can switch to this device."
+          });
         }
       } else {
         res.json({ status: "error", code: "500", error: "Invalid credentials" });
       }
     }
   );
+};
+
+exports.f_switch_device = function (req, res) {
+  const student_username = req.body?.f_username || req.query?.f_username;
+  const student_password = req.body?.f_password || req.query?.f_password;
+  const unique_id = req.body?.unique_id || req.query?.unique_id;
+  if (!student_username || !student_password) return res.status(400).json({ status: "error", code: "400", error: "Missing credentials" });
+  if (!unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing device id" });
+
+  common.selectAll("select * from franchise where f_username = ?", [student_username], async function (callback) {
+    if (callback.code != 200) {
+      logSecurityEvent(req, "f_switch_device_failed");
+      return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." });
+    }
+    const row = callback.result[0];
+    const ok = await verifyPassword(student_password, row.f_password);
+    if (!ok) {
+      logSecurityEvent(req, "f_switch_device_failed");
+      return res.json({ status: "error", code: "500", error: "Your username or password is incorrect." });
+    }
+    if (needsPasswordUpgrade(row.f_password, student_password)) {
+      try { common.update({ f_password: await hashPassword(student_password) }, "f_id", row.f_id, "franchise", () => {}); } catch (_e) {}
+    }
+    common.execute_query("update franchise set unique_id = ? where f_id = ?", [unique_id, row.f_id], function (u) {
+      if (u.code != SUCCESS) return res.json({ status: "error", code: "500", error: "Could not switch device. Please try again." });
+      const safe = { ...callback, result: callback.result.map(({ f_password, ...rest }) => rest) };
+      try { safe.token = signToken({ id: row.f_id, role: "franchise", username: row.f_username, device_id: unique_id }); safe.token_type = "Bearer"; } catch (_e) {}
+      logSecurityEvent(req, "f_device_switched");
+      return res.json(safe);
+    });
+  });
 };
 
 const RESET_TTL_MINUTES = Number(process.env.PASSWORD_RESET_TTL_MINUTES || 15);
@@ -425,6 +479,44 @@ exports.request_f_password_reset = function (req, res) {
     const response = { status: "success", code: "200", message: "Reset code created", expires_in_minutes: created.expires_in_minutes };
     if (sameDevice || process.env.NODE_ENV !== "production") { response.reset_code = created.code; response.reset_token = created.code; }
     res.json(response);
+  });
+};
+
+exports.generate_franchise_reset_code = function (req, res) {
+  if (!req.user) return res.status(401).json({ status: "error", code: "401", error: "Authentication required" });
+  if (!["admin"].includes(req.user.role)) return res.status(403).json({ status: "error", code: "403", error: "Forbidden" });
+  const username = (req.body?.f_username || req.query?.f_username || "").trim();
+  const franchiseId = req.body?.f_id || req.query?.f_id;
+  if (!username && !franchiseId) return res.status(400).json({ status: "error", code: "400", error: "Missing franchise identifier" });
+  const q = franchiseId ? "select f_id, f_username from franchise where f_id = ?" : "select f_id, f_username from franchise where f_username = ?";
+  const p = [franchiseId || username];
+  common.select_first(q, p, async function (cb) {
+    if (!cb || cb.code !== 200 || !cb.result) return res.status(404).json({ status: "error", code: "404", error: "Franchise not found" });
+    const row = cb.result;
+    const created = await createResetRecord({ userType: "franchise", userRefId: row.f_id, username: row.f_username, requestedBy: req.user.role, requestedDeviceId: null });
+    if (!created.ok) return res.status(500).json({ status: "error", code: "500", error: "Unable to create reset code" });
+    logSecurityEvent(req, "franchise_reset_code_generated");
+    return res.json({ status: "success", code: "200", message: "Reset code created", reset_code: created.code, expires_in_minutes: created.expires_in_minutes, result: { f_id: row.f_id, f_username: row.f_username } });
+  });
+};
+
+exports.f_reset_password_with_code = async function (req, res) {
+  const f_username = (req.body?.f_username || req.query?.f_username || "").trim();
+  const f_password = req.body?.f_password || req.query?.f_password;
+  const reset_code = (req.body?.reset_code || req.query?.reset_code || "").trim();
+  const clear_device = String(req.body?.clear_device || req.query?.clear_device || "1") === "1";
+  if (!f_username || !f_password || !reset_code) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  const consumed = await consumeResetRecord({ userType: "franchise", username: f_username, code: reset_code });
+  if (!consumed.ok) {
+    logSecurityEvent(req, "f_password_reset_invalid_code");
+    return res.status(401).json({ status: "error", code: "401", error_code: consumed.error_code || "INVALID_RESET_CODE", error: consumed.error || "Invalid or expired reset code" });
+  }
+  const hashed = config.legacy_md5_passwords && isMd5Hash(f_password) ? f_password : await hashPassword(f_password);
+  const updateObj = { f_password: hashed };
+  if (clear_device) updateObj.unique_id = null;
+  common.update(updateObj, "f_username", f_username, "franchise", function (call1) {
+    logSecurityEvent(req, "f_password_changed_with_code");
+    res.json(call1);
   });
 };
 
