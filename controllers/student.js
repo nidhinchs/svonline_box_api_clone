@@ -201,7 +201,7 @@ exports.check_device_for_reset_pwd = function (req, res) {
   const { student_username, unique_id } = req.query;
   if (!student_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
   common.selectAll("select student_id, student_username, unique_id from student where student_username = ?", [student_username], function (callback) {
-    if (!callback || callback.code !== 200 || !callback.result || !callback.result.length) {
+    if (!callback || callback.code != SUCCESS || !callback.result || !callback.result.length) {
       return res.json({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
     }
     const student = callback.result[0];
@@ -225,7 +225,7 @@ exports.f_check_device_for_reset_pwd = function (req, res) {
   const { f_username, unique_id } = req.query;
   if (!f_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
   common.selectAll("select f_id, f_username, unique_id from franchise where f_username = ?", [f_username], function (callback) {
-    if (!callback || callback.code !== 200 || !callback.result || !callback.result.length) {
+    if (!callback || callback.code != SUCCESS || !callback.result || !callback.result.length) {
       return res.json({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
     }
     const row = callback.result[0];
@@ -399,7 +399,7 @@ function consumeResetRecord({ userType, username, code }) {
       "SELECT reset_id, code_hash, expires_at, used_at, attempts, max_attempts FROM password_reset_codes WHERE user_type=? AND username=? AND used_at IS NULL ORDER BY reset_id DESC LIMIT 1",
       [userType, username],
       function (row) {
-        if (!row || row.code !== 200 || !row.result) return resolve({ ok: false, error_code: "INVALID_RESET_CODE", error: "Invalid or expired reset code" });
+        if (!row || row.code != SUCCESS || !row.result) return resolve({ ok: false, error_code: "INVALID_RESET_CODE", error: "Invalid or expired reset code" });
         const rec = row.result;
         if (rec.used_at) return resolve({ ok: false, error_code: "USED_RESET_CODE", error: "Reset code already used" });
         if (new Date(rec.expires_at).getTime() < Date.now()) return resolve({ ok: false, error_code: "EXPIRED_RESET_CODE", error: "Reset code expired" });
@@ -433,7 +433,7 @@ exports.request_password_reset = function (req, res) {
   const deviceId = (req.body?.unique_id || req.query?.unique_id || "").trim();
   if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
   common.select_first("select student_id, student_username, unique_id from student where student_username = ?", [username], async function (cb) {
-    if (!cb || cb.code !== 200 || !cb.result) {
+    if (!cb || cb.code != SUCCESS || !cb.result) {
       return res.json({ status: "success", code: "200", message: "If account exists, reset code created" });
     }
     const student = cb.result;
@@ -462,7 +462,7 @@ exports.request_f_password_reset = function (req, res) {
   const deviceId = (req.body?.unique_id || req.query?.unique_id || "").trim();
   if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
   common.select_first("select f_id, f_username, unique_id from franchise where f_username = ?", [username], async function (cb) {
-    if (!cb || cb.code !== 200 || !cb.result) {
+    if (!cb || cb.code != SUCCESS || !cb.result) {
       return res.json({ status: "success", code: "200", message: "If account exists, reset code created" });
     }
     const row = cb.result;
@@ -491,7 +491,7 @@ exports.generate_franchise_reset_code = function (req, res) {
   const q = franchiseId ? "select f_id, f_username from franchise where f_id = ?" : "select f_id, f_username from franchise where f_username = ?";
   const p = [franchiseId || username];
   common.select_first(q, p, async function (cb) {
-    if (!cb || cb.code !== 200 || !cb.result) return res.status(404).json({ status: "error", code: "404", error: "Franchise not found" });
+    if (!cb || cb.code != SUCCESS || !cb.result) return res.status(404).json({ status: "error", code: "404", error: "Franchise not found" });
     const row = cb.result;
     const created = await createResetRecord({ userType: "franchise", userRefId: row.f_id, username: row.f_username, requestedBy: req.user.role, requestedDeviceId: null });
     if (!created.ok) return res.status(500).json({ status: "error", code: "500", error: "Unable to create reset code" });
@@ -524,18 +524,31 @@ exports.generate_student_reset_code = function (req, res) {
   if (!req.user) return res.status(401).json({ status: "error", code: "401", error: "Authentication required" });
   if (!["admin", "franchise"].includes(req.user.role)) return res.status(403).json({ status: "error", code: "403", error: "Forbidden" });
   const username = (req.body?.student_username || req.query?.student_username || "").trim();
-  const studentId = req.body?.student_id || req.query?.student_id;
+  const rawId = req.body?.student_id ?? req.query?.student_id;
+  const studentId = rawId !== undefined && rawId !== null && String(rawId).trim() !== "" ? String(rawId).trim() : "";
   if (!username && !studentId) return res.status(400).json({ status: "error", code: "400", error: "Missing student identifier" });
 
-  const q = studentId
-    ? "select student_id, student_username from student where student_id = ?"
-    : "select student_id, student_username from student where student_username = ?";
-  const p = [studentId || username];
-  common.select_first(q, p, async function (cb) {
-    if (!cb || cb.code !== 200 || !cb.result) {
+  const findStudent = (done) => {
+    if (studentId) {
+      return common.select_first("select student_id, student_username from student where student_id = ?", [studentId], function (cb) {
+        if (cb && cb.code == SUCCESS && cb.result) return done(cb.result);
+        if (username) return common.select_first("select student_id, student_username from student where student_username = ?", [username], function (cb2) {
+          if (cb2 && cb2.code == SUCCESS && cb2.result) return done(cb2.result);
+          return done(null);
+        });
+        return done(null);
+      });
+    }
+    return common.select_first("select student_id, student_username from student where student_username = ?", [username], function (cb) {
+      if (cb && cb.code == SUCCESS && cb.result) return done(cb.result);
+      return done(null);
+    });
+  };
+
+  findStudent(async function (student) {
+    if (!student) {
       return res.status(404).json({ status: "error", code: "404", error: "Student not found" });
     }
-    const student = cb.result;
     const created = await createResetRecord({
       userType: "student",
       userRefId: student.student_id,
