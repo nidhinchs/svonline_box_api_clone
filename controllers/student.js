@@ -200,8 +200,25 @@ exports.login = function (req, res) {
 exports.check_device_for_reset_pwd = function (req, res) {
   const { student_username, unique_id } = req.query;
   if (!student_username || !unique_id) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
-  common.selectAll("select student_id, student_username from student where student_username = ? and unique_id = ?", [student_username, unique_id], function (callback) {
-    res.json(callback);
+  common.selectAll("select student_id, student_username, unique_id from student where student_username = ?", [student_username], function (callback) {
+    if (!callback || callback.code !== 200 || !callback.result || !callback.result.length) {
+      return res.json({ status: "fail", code: ERROR_EMPTY, error: "No Data Found" });
+    }
+    const student = callback.result[0];
+    const registered = !!student.unique_id;
+    const sameDevice = registered && String(student.unique_id) === String(unique_id);
+    if (sameDevice) {
+      return res.json({ status: "success", code: SUCCESS, result: [{ student_id: student.student_id, student_username: student.student_username }], reset_method: "device" });
+    }
+    return res.json({
+      status: "error",
+      code: registered ? "409" : "404",
+      error_code: registered ? "DEVICE_MISMATCH" : "DEVICE_NOT_REGISTERED",
+      can_use_center_code: true,
+      error: registered
+        ? "This device is not registered for this student. You can reset using center code."
+        : "This account is not registered on this device. You can reset using center code."
+    });
   });
 };
 exports.f_check_device_for_reset_pwd = function (req, res) {
@@ -213,24 +230,35 @@ exports.f_check_device_for_reset_pwd = function (req, res) {
 };
 
 exports.change_pwd = async function (req, res) {
-  const student_username = req.query.student_username || req.body?.student_username;
+  const student_username = (req.query.student_username || req.body?.student_username || "").trim();
   const student_password = req.query.student_password || req.body?.student_password;
-  const reset_token = req.query.reset_token || req.body?.reset_token;
+  const reset_token = (req.query.reset_token || req.body?.reset_token || "").trim();
+  const reset_code = (req.query.reset_code || req.body?.reset_code || reset_token || "").trim();
   if (!student_username || !student_password) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
-  if (config.auth_required && !consumeResetToken("student", student_username, reset_token)) {
-    return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
+  if (!reset_code) return res.status(400).json({ status: "error", code: "400", error: "Missing reset code" });
+
+  const consumed = await consumeResetRecord({ userType: "student", username: student_username, code: reset_code });
+  if (!consumed.ok) {
+    logSecurityEvent(req, "password_reset_invalid_code");
+    return res.status(401).json({ status: "error", code: "401", error_code: consumed.error_code || "INVALID_RESET_CODE", error: consumed.error || "Invalid or expired reset code" });
   }
+
   const hashed = config.legacy_md5_passwords && isMd5Hash(student_password) ? student_password : await hashPassword(student_password);
-  common.update({ student_password: hashed }, "student_username", student_username, "student", function (call1) { logSecurityEvent(req, "password_changed"); res.json(call1); });
+  const updateObj = { student_password: hashed };
+  common.update(updateObj, "student_username", student_username, "student", function (call1) {
+    logSecurityEvent(req, "password_changed");
+    res.json(call1);
+  });
 };
 exports.f_change_pwd = async function (req, res) {
-  const f_username = req.query.f_username || req.body?.f_username;
+  const f_username = (req.query.f_username || req.body?.f_username || "").trim();
   const f_password = req.query.f_password || req.body?.f_password;
-  const reset_token = req.query.reset_token || req.body?.reset_token;
+  const reset_token = (req.query.reset_token || req.body?.reset_token || "").trim();
+  const reset_code = (req.query.reset_code || req.body?.reset_code || reset_token || "").trim();
   if (!f_username || !f_password) return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
-  if (config.auth_required && !consumeResetToken("franchise", f_username, reset_token)) {
-    return res.status(401).json({ status: "error", code: "401", error: "Invalid or expired reset token" });
-  }
+  if (!reset_code) return res.status(400).json({ status: "error", code: "400", error: "Missing reset code" });
+  const consumed = await consumeResetRecord({ userType: "franchise", username: f_username, code: reset_code });
+  if (!consumed.ok) return res.status(401).json({ status: "error", code: "401", error_code: consumed.error_code || "INVALID_RESET_CODE", error: consumed.error || "Invalid or expired reset code" });
   const hashed = config.legacy_md5_passwords && isMd5Hash(f_password) ? f_password : await hashPassword(f_password);
   common.update({ f_password: hashed }, "f_username", f_username, "franchise", function (call1) { logSecurityEvent(req, "f_password_changed"); res.json(call1); });
 };
@@ -268,46 +296,193 @@ exports.f_login = function (req, res) {
   );
 };
 
-const passwordResetTokens = new Map(); // key: token, value: {type, username, expires}
-function createResetToken(type, username) {
-  const token = crypto.randomBytes(24).toString("hex");
-  passwordResetTokens.set(token, { type, username, expires: Date.now() + 15 * 60 * 1000 });
-  return token;
+const RESET_TTL_MINUTES = Number(process.env.PASSWORD_RESET_TTL_MINUTES || 15);
+const RESET_MAX_ATTEMPTS = Number(process.env.PASSWORD_RESET_MAX_ATTEMPTS || 5);
+
+function hashResetToken(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
 }
-function consumeResetToken(type, username, token) {
-  const rec = passwordResetTokens.get(token);
-  if (!rec) return false;
-  if (rec.type !== type || rec.username !== username || rec.expires < Date.now()) {
-    passwordResetTokens.delete(token);
-    return false;
-  }
-  passwordResetTokens.delete(token);
-  return true;
+function generateResetCode() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+function createResetRecord({ userType, userRefId, username, requestedBy, requestedDeviceId, codeOverride }) {
+  return new Promise((resolve) => {
+    const plainCode = codeOverride || generateResetCode();
+    const rec = {
+      user_type: userType,
+      user_ref_id: userRefId || null,
+      username,
+      code_hash: hashResetToken(plainCode),
+      expires_at: new Date(Date.now() + Math.max(1, RESET_TTL_MINUTES) * 60 * 1000),
+      attempts: 0,
+      max_attempts: Math.max(1, RESET_MAX_ATTEMPTS),
+      requested_by: requestedBy || "self",
+      requested_device_id: requestedDeviceId || null,
+      created_at: getCurrentDateTime(),
+    };
+    common.execute_query(
+      "UPDATE password_reset_codes SET used_at = NOW() WHERE user_type=? AND username=? AND used_at IS NULL",
+      [userType, username],
+      function () {
+        common.insert(rec, "password_reset_codes", function (cb) {
+          if (cb && cb.code === SUCCESS) return resolve({ ok: true, code: plainCode, expires_in_minutes: Math.max(1, RESET_TTL_MINUTES) });
+          return resolve({ ok: false, error: cb && cb.error ? cb.error : "Failed to create reset code" });
+        });
+      }
+    );
+  });
+}
+
+function consumeResetRecord({ userType, username, code }) {
+  return new Promise((resolve) => {
+    common.select_first(
+      "SELECT reset_id, code_hash, expires_at, used_at, attempts, max_attempts FROM password_reset_codes WHERE user_type=? AND username=? AND used_at IS NULL ORDER BY reset_id DESC LIMIT 1",
+      [userType, username],
+      function (row) {
+        if (!row || row.code !== 200 || !row.result) return resolve({ ok: false, error_code: "INVALID_RESET_CODE", error: "Invalid or expired reset code" });
+        const rec = row.result;
+        if (rec.used_at) return resolve({ ok: false, error_code: "USED_RESET_CODE", error: "Reset code already used" });
+        if (new Date(rec.expires_at).getTime() < Date.now()) return resolve({ ok: false, error_code: "EXPIRED_RESET_CODE", error: "Reset code expired" });
+        if (Number(rec.attempts || 0) >= Number(rec.max_attempts || RESET_MAX_ATTEMPTS)) {
+          return resolve({ ok: false, error_code: "TOO_MANY_ATTEMPTS", error: "Reset code attempts exceeded" });
+        }
+        const matches = safeEqual(rec.code_hash, hashResetToken(code));
+        if (!matches) {
+          common.execute_query(
+            "UPDATE password_reset_codes SET attempts = attempts + 1 WHERE reset_id = ?",
+            [rec.reset_id],
+            function () { resolve({ ok: false, error_code: "INVALID_RESET_CODE", error: "Invalid or expired reset code" }); }
+          );
+          return;
+        }
+        common.execute_query(
+          "UPDATE password_reset_codes SET used_at = NOW() WHERE reset_id = ? AND used_at IS NULL",
+          [rec.reset_id],
+          function (upd) {
+            if (upd && upd.code === SUCCESS) return resolve({ ok: true, reset_id: rec.reset_id });
+            return resolve({ ok: false, error_code: "INVALID_RESET_CODE", error: "Invalid or expired reset code" });
+          }
+        );
+      }
+    );
+  });
 }
 
 exports.request_password_reset = function (req, res) {
-  const username = req.body?.student_username || req.query?.student_username;
+  const username = (req.body?.student_username || req.query?.student_username || "").trim();
+  const deviceId = (req.body?.unique_id || req.query?.unique_id || "").trim();
   if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
-  common.selectAll("select student_id, student_username from student where student_username = ?", [username], function (cb) {
-    if (cb.code !== 200) return res.json({ status: "success", code: "200", message: "If account exists, reset token created" });
-    const token = createResetToken("student", username);
+  common.select_first("select student_id, student_username, unique_id from student where student_username = ?", [username], async function (cb) {
+    if (!cb || cb.code !== 200 || !cb.result) {
+      return res.json({ status: "success", code: "200", message: "If account exists, reset code created" });
+    }
+    const student = cb.result;
+    const sameDevice = deviceId && student.unique_id && String(student.unique_id) === String(deviceId);
+    const created = await createResetRecord({
+      userType: "student",
+      userRefId: student.student_id,
+      username,
+      requestedBy: sameDevice ? "self_device" : "self",
+      requestedDeviceId: deviceId || null,
+    });
+    if (!created.ok) {
+      logSecurityEvent(req, "password_reset_create_failed");
+      return res.status(500).json({ status: "error", code: "500", error: "Unable to create reset code" });
+    }
     logSecurityEvent(req, "password_reset_requested");
-    const response = { status: "success", code: "200", message: "Reset token created" };
-    if (process.env.NODE_ENV !== "production") response.reset_token = token;
+    const response = { status: "success", code: "200", message: "Reset code created", expires_in_minutes: created.expires_in_minutes };
+    if (sameDevice || process.env.NODE_ENV !== "production") response.reset_code = created.code;
+    if (sameDevice || process.env.NODE_ENV !== "production") response.reset_token = created.code;
     res.json(response);
   });
 };
 
 exports.request_f_password_reset = function (req, res) {
-  const username = req.body?.f_username || req.query?.f_username;
+  const username = (req.body?.f_username || req.query?.f_username || "").trim();
+  const deviceId = (req.body?.unique_id || req.query?.unique_id || "").trim();
   if (!username) return res.status(400).json({ status: "error", code: "400", error: "Missing username" });
-  common.selectAll("select f_id, f_username from franchise where f_username = ?", [username], function (cb) {
-    if (cb.code !== 200) return res.json({ status: "success", code: "200", message: "If account exists, reset token created" });
-    const token = createResetToken("franchise", username);
+  common.select_first("select f_id, f_username, unique_id from franchise where f_username = ?", [username], async function (cb) {
+    if (!cb || cb.code !== 200 || !cb.result) {
+      return res.json({ status: "success", code: "200", message: "If account exists, reset code created" });
+    }
+    const row = cb.result;
+    const sameDevice = deviceId && row.unique_id && String(row.unique_id) === String(deviceId);
+    const created = await createResetRecord({
+      userType: "franchise",
+      userRefId: row.f_id,
+      username,
+      requestedBy: sameDevice ? "self_device" : "self",
+      requestedDeviceId: deviceId || null,
+    });
+    if (!created.ok) return res.status(500).json({ status: "error", code: "500", error: "Unable to create reset code" });
     logSecurityEvent(req, "f_password_reset_requested");
-    const response = { status: "success", code: "200", message: "Reset token created" };
-    if (process.env.NODE_ENV !== "production") response.reset_token = token;
+    const response = { status: "success", code: "200", message: "Reset code created", expires_in_minutes: created.expires_in_minutes };
+    if (sameDevice || process.env.NODE_ENV !== "production") { response.reset_code = created.code; response.reset_token = created.code; }
     res.json(response);
+  });
+};
+
+exports.generate_student_reset_code = function (req, res) {
+  if (!req.user) return res.status(401).json({ status: "error", code: "401", error: "Authentication required" });
+  if (!["admin", "franchise"].includes(req.user.role)) return res.status(403).json({ status: "error", code: "403", error: "Forbidden" });
+  const username = (req.body?.student_username || req.query?.student_username || "").trim();
+  const studentId = req.body?.student_id || req.query?.student_id;
+  if (!username && !studentId) return res.status(400).json({ status: "error", code: "400", error: "Missing student identifier" });
+
+  const q = studentId
+    ? "select student_id, student_username from student where student_id = ?"
+    : "select student_id, student_username from student where student_username = ?";
+  const p = [studentId || username];
+  common.select_first(q, p, async function (cb) {
+    if (!cb || cb.code !== 200 || !cb.result) {
+      return res.status(404).json({ status: "error", code: "404", error: "Student not found" });
+    }
+    const student = cb.result;
+    const created = await createResetRecord({
+      userType: "student",
+      userRefId: student.student_id,
+      username: student.student_username,
+      requestedBy: (req.user && req.user.role) || "franchise",
+      requestedDeviceId: null,
+    });
+    if (!created.ok) return res.status(500).json({ status: "error", code: "500", error: "Unable to create reset code" });
+    logSecurityEvent(req, "student_reset_code_generated");
+    return res.json({
+      status: "success",
+      code: "200",
+      message: "Reset code created",
+      reset_code: created.code,
+      expires_in_minutes: created.expires_in_minutes,
+      result: { student_id: student.student_id, student_username: student.student_username }
+    });
+  });
+};
+
+exports.reset_password_with_code = async function (req, res) {
+  const student_username = (req.body?.student_username || req.query?.student_username || "").trim();
+  const student_password = req.body?.student_password || req.query?.student_password;
+  const reset_code = (req.body?.reset_code || req.query?.reset_code || "").trim();
+  const clear_device = String(req.body?.clear_device || req.query?.clear_device || "1") === "1";
+  if (!student_username || !student_password || !reset_code) {
+    return res.status(400).json({ status: "error", code: "400", error: "Missing parameters" });
+  }
+  const consumed = await consumeResetRecord({ userType: "student", username: student_username, code: reset_code });
+  if (!consumed.ok) {
+    logSecurityEvent(req, "password_reset_invalid_code");
+    return res.status(401).json({ status: "error", code: "401", error_code: consumed.error_code || "INVALID_RESET_CODE", error: consumed.error || "Invalid or expired reset code" });
+  }
+  const hashed = config.legacy_md5_passwords && isMd5Hash(student_password) ? student_password : await hashPassword(student_password);
+  const updateObj = { student_password: hashed };
+  if (clear_device) updateObj.unique_id = null;
+  common.update(updateObj, "student_username", student_username, "student", function (call1) {
+    logSecurityEvent(req, "password_changed_with_code");
+    res.json(call1);
   });
 };
 

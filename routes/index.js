@@ -72,6 +72,8 @@ router.get("/api/f_change_pwd", loginRateLimit, student.f_change_pwd);
 router.post("/api/f_change_pwd", loginRateLimit, student.f_change_pwd);
 router.post("/api/request_password_reset", loginRateLimit, student.request_password_reset);
 router.post("/api/request_f_password_reset", loginRateLimit, student.request_f_password_reset);
+router.post("/api/reset_password_with_code", loginRateLimit, student.reset_password_with_code);
+router.post("/api/generate_student_reset_code", requireRole("admin", "franchise"), student.generate_student_reset_code);
 
 router.get("/api/signout", requireRole("student", "admin", "franchise"), student.signout);
 router.post("/api/f_login", loginRateLimit, student.f_login);
